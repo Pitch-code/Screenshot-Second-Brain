@@ -12,8 +12,10 @@ package com.shelfie.core.ocr
  * 2 — geometric reading order, see [ReadingOrder].
  * 3 — a second recognition pass with the bundled Devanagari model, merged in so
  *     Hindi and Marathi text is read too; see [ScriptMerge].
+ * 4 — when the upright pass finds almost nothing, the image is re-read at 90/180/270
+ *     so sideways and landscape text is no longer missed.
  */
-const val TEXT_PIPELINE_VERSION = 3
+const val TEXT_PIPELINE_VERSION = 4
 
 /**
  * One recognised run of text, with where it sits on the image.
