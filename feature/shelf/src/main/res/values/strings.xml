@@ -69,8 +69,8 @@
          held back by the limit, so it always has something concrete to offer. -->
     <string name="shelf_upgrade_title">You\'re on the free version</string>
     <plurals name="shelf_upgrade_body">
-        <item quantity="one">%d older screenshot isn\'t searchable. Unlock to see everything.</item>
-        <item quantity="other">%d older screenshots aren\'t searchable. Unlock to see everything.</item>
+        <item quantity="one">%d older screenshot is on your shelf but not text-searchable yet. Unlock to search everything.</item>
+        <item quantity="other">%d older screenshots are on your shelf but not text-searchable yet. Unlock to search everything.</item>
     </plurals>
     <string name="shelf_upgrade_cta">Unlock</string>
     <string name="shelf_upgrade_cta_price">Unlock for %1$s</string>

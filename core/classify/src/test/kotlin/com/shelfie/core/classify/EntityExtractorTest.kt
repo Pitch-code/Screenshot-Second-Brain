@@ -28,6 +28,13 @@ class EntityExtractorTest {
         assertThat(EntityExtractor.extract("Subscription \$4.99 per month").amounts).contains("4.99")
     }
 
+    @Test
+    fun `extracts amounts in other common currency symbols`() {
+        assertThat(EntityExtractor.extract("Total ¥1,200 for the order").amounts).contains("1,200")
+        assertThat(EntityExtractor.extract("Paid ₩9000 at the store").amounts).contains("9000")
+        assertThat(EntityExtractor.extract("฿250 booking fee").amounts).contains("250")
+    }
+
     // ----------------------------------------------------------------- OTP
 
     @Test
