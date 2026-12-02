@@ -41,7 +41,7 @@ internal object CategorySignals {
             addAll(words("upi", "utr", "imps", "neft", "rtgs", "upi id", "bank account", weight = 2.0))
             addAll(words("paytm", "phonepe", "google pay", "gpay", "bhim", "amazon pay", "razorpay", weight = 2.0))
             addAll(words("receipt", "invoice", "amount", "balance", "transaction id", "reference no", weight = 1.5))
-            addAll(patterns("""(?:₹|rs\.?|inr)\s?[0-9]""", weight = 2.0))
+            addAll(patterns("""(?:₹|rs\.?|inr|\$|€|£|¥|₩|₽|฿)\s?[0-9]""", weight = 2.0))
         },
 
         ScreenshotCategory.OTP_CODES to buildList {

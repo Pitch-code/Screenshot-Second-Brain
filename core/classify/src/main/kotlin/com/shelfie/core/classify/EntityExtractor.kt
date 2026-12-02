@@ -13,7 +13,7 @@ object EntityExtractor {
 
     // Currency symbol or code, then a number. Also handles "1,234.50 INR".
     private val AMOUNT_PREFIXED = Regex(
-        """(?:₹|Rs\.?|INR|US\$|\$|€|£)\s?([0-9]{1,3}(?:,[0-9]{2,3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)""",
+        """(?:₹|Rs\.?|INR|US\$|A\$|C\$|\$|€|£|¥|₩|₽|฿)\s?([0-9]{1,3}(?:,[0-9]{2,3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)""",
         RegexOption.IGNORE_CASE,
     )
     private val AMOUNT_SUFFIXED = Regex(
