@@ -32,6 +32,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -282,6 +283,7 @@ fun SettingsScreen(
                         Switch(
                             checked = state.useDynamicColor,
                             onCheckedChange = viewModel::onDynamicColorChanged,
+                            colors = shelfieSwitchColors(),
                         )
                     },
                 )
@@ -315,6 +317,7 @@ fun SettingsScreen(
                             checked = state.appLockEnabled && canLock,
                             enabled = canLock,
                             onCheckedChange = viewModel::onAppLockChanged,
+                            colors = shelfieSwitchColors(),
                         )
                     },
                 )
@@ -538,6 +541,15 @@ private fun PurchaseCard(state: SettingsUiState, onPurchase: (android.app.Activi
         }
     }
 }
+
+@Composable
+private fun shelfieSwitchColors() = SwitchDefaults.colors(
+    // The brand dark palette sets `outline` to the same colour as the switch track,
+    // which made an unchecked switch's thumb and border vanish into the track on dark
+    // theme. Pin them to a colour that always contrasts with the track instead.
+    uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
+    uncheckedBorderColor = MaterialTheme.colorScheme.onSurfaceVariant,
+)
 
 @Composable
 private fun SectionHeader(title: String) {
