@@ -123,23 +123,59 @@ class MlKitTextRecognitionEngine @Inject constructor(
     }
 
     /**
-     * Runs both bundled recognisers over the image and merges the result.
+     * Reads the text in the bitmap, retrying at other orientations when the upright
+     * pass finds almost nothing.
      *
-     * Latin is primary; Devanagari is a second pass whose Devanagari-script lines
-     * are appended (see [ScriptMerge.merge]). A hard failure of the Latin pass is
-     * surfaced as-is so the row is retried, but a failure of the Devanagari pass is
-     * tolerated — the Latin text alone is still a useful result, and failing the
-     * whole image because the secondary pass hiccuped would needlessly lose it.
+     * ML Kit assumes roughly upright text and returns little or nothing from a
+     * screenshot whose text runs sideways — landscape captures, and photographed
+     * notes held at 90°, were indexing as blank. When the upright pass yields barely
+     * any text the image is re-read at 90/180/270 and the orientation that reads the
+     * most text wins. Rotation is expressed through [InputImage]'s rotationDegrees, so
+     * no extra bitmap is allocated.
      *
-     * Both passes share the single caller-side timeout; it is sized to allow for
-     * each model initialising on its first use.
+     * Gated on the upright pass finding almost nothing, so an ordinary screenshot pays
+     * for exactly one pass; only images that would otherwise index empty pay for the
+     * extra rotations.
      */
     private suspend fun recognizeBitmap(bitmap: Bitmap): OcrResult {
-        val image = InputImage.fromBitmap(bitmap, 0)
-        // Read now, not in a listener. The bitmap is recycled in the caller's finally
-        // block and the listeners run asynchronously — reading height from a recycled
-        // bitmap would throw inside a callback.
-        val imageHeight = bitmap.height
+        val upright = recognizeMerged(bitmap, rotationDegrees = 0, imageHeight = bitmap.height)
+        if (upright !is OcrResult.Success) return upright
+        if (upright.text.trim().length >= MIN_UPRIGHT_CHARS) return upright
+
+        // Barely any text upright — probe the other three orientations and keep the
+        // one that reads the most. The Latin recogniser alone is used here: this is
+        // the rare "found nothing" path, and running both models at every rotation
+        // would multiply its cost for a vanishing gain on rotated Devanagari.
+        var best: OcrResult.Success = upright
+        for (degrees in intArrayOf(90, 180, 270)) {
+            // A quarter turn swaps width and height, which the reading-order pass
+            // needs to band lines correctly.
+            val rotatedHeight = if (degrees == 90 || degrees == 270) bitmap.width else bitmap.height
+            val candidate = await(latinRecognizer, InputImage.fromBitmap(bitmap, degrees), rotatedHeight)
+            if (candidate is OcrResult.Success &&
+                candidate.text.trim().length > best.text.trim().length
+            ) {
+                best = candidate
+            }
+        }
+        return best
+    }
+
+    /**
+     * One orientation, read by both bundled recognisers and merged.
+     *
+     * Latin is primary; Devanagari is a second pass whose Devanagari-script lines are
+     * appended (see [ScriptMerge.merge]). A hard failure of the Latin pass is surfaced
+     * as-is so the row is retried, but a failure of the Devanagari pass is tolerated —
+     * the Latin text alone is still useful, and failing the whole image because the
+     * secondary pass hiccuped would needlessly lose it.
+     */
+    private suspend fun recognizeMerged(
+        bitmap: Bitmap,
+        rotationDegrees: Int,
+        imageHeight: Int,
+    ): OcrResult {
+        val image = InputImage.fromBitmap(bitmap, rotationDegrees)
 
         val latin = await(latinRecognizer, image, imageHeight)
         if (latin !is OcrResult.Success) return latin
@@ -220,11 +256,19 @@ class MlKitTextRecognitionEngine @Inject constructor(
 
     private companion object {
         /**
-         * Generous, because the first use of each of the two recognisers also
-         * initialises its model, which can legitimately take several seconds on a
-         * slow device. The point is only to guarantee the permit is eventually
-         * released; both passes run within this single budget.
+         * Generous, because the first use of each recogniser also initialises its
+         * model, which can take several seconds on a slow device, and the orientation
+         * probe can run up to five passes for one image. The point is only to
+         * guarantee the permit is eventually released; everything runs in this budget.
          */
-        const val RECOGNITION_TIMEOUT_MILLIS = 45_000L
+        const val RECOGNITION_TIMEOUT_MILLIS = 60_000L
+
+        /**
+         * Below this many characters the upright pass counts as "found nothing", and
+         * the other orientations are tried. Small, so an ordinary screenshot with only
+         * a little text is never re-read, but above the handful of stray glyphs a
+         * truly sideways image tends to emit upright.
+         */
+        const val MIN_UPRIGHT_CHARS = 16
     }
 }
