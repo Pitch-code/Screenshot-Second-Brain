@@ -146,7 +146,7 @@ class MlKitTextRecognitionEngine @Inject constructor(
         // one that reads the most. The Latin recogniser alone is used here: this is
         // the rare "found nothing" path, and running both models at every rotation
         // would multiply its cost for a vanishing gain on rotated Devanagari.
-        var best = upright
+        var best: OcrResult.Success = upright
         for (degrees in intArrayOf(90, 180, 270)) {
             // A quarter turn swaps width and height, which the reading-order pass
             // needs to band lines correctly.
