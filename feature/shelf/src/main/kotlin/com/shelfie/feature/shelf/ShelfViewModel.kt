@@ -22,6 +22,7 @@ import com.shelfie.core.media.ScreenshotDeleter
 import com.shelfie.core.media.ScreenshotRepository
 import com.shelfie.core.media.ScreenshotSelection
 import com.shelfie.core.model.Folder
+import kotlinx.coroutines.FlowPreview
 import com.shelfie.core.model.IndexProgress
 import com.shelfie.core.model.IndexState
 import com.shelfie.core.model.MediaAccess
@@ -33,6 +34,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
@@ -41,6 +43,8 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
+
+private const val PROGRESS_DEBOUNCE_MS = 400L
 
 @HiltViewModel
 class ShelfViewModel @Inject constructor(
@@ -95,8 +99,13 @@ class ShelfViewModel @Inject constructor(
             initialValue = emptyMap(),
         )
 
+    @OptIn(FlowPreview::class)
     val uiState: StateFlow<ShelfUiState> = combine(
-        repository.observeProgress(),
+        // Debounced because the three count flows behind the progress update
+        // independently, so an un-debounced combine briefly reports inconsistent
+        // states — which made the "Reading your screenshots" strip flap on and off
+        // and jump the layout while indexing.
+        repository.observeProgress().debounce(PROGRESS_DEBOUNCE_MS),
         combine(statusDismissed, isImporting) { dismissed, importing -> dismissed to importing },
         combine(
             isRefreshing,
@@ -354,7 +363,11 @@ data class ShelfUiState(
      * indexed state and nothing is still queued as in-progress.
      */
     val hasIndexingProblem: Boolean
-        get() = progress.total > 0 &&
+        // Only once indexing has actually settled: mid-run, before any row has reached
+        // INDEXED, an early FAILED/SKIPPED would otherwise flash "couldn't read your
+        // screenshots" and then vanish as the rest came in.
+        get() = progress.isComplete &&
+            progress.total > 0 &&
             progress.indexed == 0 &&
             stateCounts.any { it.state == IndexState.FAILED || it.state == IndexState.SKIPPED }
 
