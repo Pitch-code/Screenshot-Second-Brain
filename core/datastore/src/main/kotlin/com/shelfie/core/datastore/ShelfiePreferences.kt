@@ -52,18 +52,17 @@ class ShelfiePreferences @Inject constructor(
         dataStore.data.map { it[KEY_TEXT_PIPELINE_VERSION] ?: 1 }
 
     /**
-     * Wallpaper-derived colour, off by default.
+     * Wallpaper-derived colour, on by default on Android 12+ (where it is available).
      *
-     * It used to default on, which meant almost nobody ever saw the app's own
-     * palette — Android derives a scheme from the wallpaper, and for most wallpapers
-     * the dark result is a low-saturation grey. The app looked washed out and
-     * generic, and the amber accent that makes it recognisable never appeared.
-     *
-     * Still offered, because people who like matching their wallpaper like it a lot.
-     * Just no longer the default.
+     * History worth keeping: defaulting this on once made the app look washed out —
+     * Android derives the scheme from the wallpaper, and for many wallpapers the dark
+     * result is a low-saturation grey that hides the amber brand accent. It was
+     * turned off for that reason, then turned back on by product decision so the app
+     * matches the user's system colours out of the box. Anyone who prefers the brand
+     * palette can switch it off in Settings.
      */
     val useDynamicColor: Flow<Boolean> =
-        dataStore.data.map { it[KEY_DYNAMIC_COLOR] ?: false }
+        dataStore.data.map { it[KEY_DYNAMIC_COLOR] ?: true }
 
     /**
      * Whether opening the app requires the phone's screen lock.

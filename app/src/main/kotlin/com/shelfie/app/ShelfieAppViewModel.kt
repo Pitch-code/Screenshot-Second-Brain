@@ -60,18 +60,17 @@ class ShelfieAppViewModel @Inject constructor(
     )
 
     /**
-     * Wallpaper-derived colour, off unless the user turned it on.
+     * Wallpaper-derived colour, on by default on Android 12+.
      *
      * The initial value has to match [ShelfiePreferences.useDynamicColor]'s own
-     * fallback. It said `true` while the preference defaults to `false`, so the first
-     * composed frame built a dynamic scheme and then swapped to the brand palette a
-     * frame later — a visible flash of the wrong colours on every cold start, for the
-     * majority of users who never touch the setting.
+     * fallback (now `true`). A mismatch builds one palette on the first composed
+     * frame and swaps to the other a frame later — a visible flash of the wrong
+     * colours on every cold start.
      */
     val useDynamicColor: StateFlow<Boolean> = preferences.useDynamicColor.stateIn(
         scope = viewModelScope,
         started = SharingStarted.Eagerly,
-        initialValue = false,
+        initialValue = true,
     )
 
     init {
