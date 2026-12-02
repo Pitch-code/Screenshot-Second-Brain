@@ -58,7 +58,11 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
+import com.shelfie.core.designsystem.action.ActionResult
 import com.shelfie.core.designsystem.action.ScreenshotActionLauncher
+import com.shelfie.core.designsystem.component.icon
+import com.shelfie.core.designsystem.component.labelRes
+import com.shelfie.core.model.ScreenshotAction
 import com.shelfie.core.designsystem.component.FolderCreateDialog
 import kotlinx.coroutines.launch
 
@@ -196,6 +200,49 @@ fun ScreenshotViewer(
                         }
 
                         Box(modifier = Modifier.weight(1f))
+
+                        // The screenshot's own action — open the link, copy the OTP,
+                        // dial the number, add to calendar — surfaced here rather than
+                        // buried in Details. "Copy text" and "Share" are already
+                        // reachable, so only the richer actions earn a button.
+                        val primary = screenshot.primaryAction
+                        if (primary != null &&
+                            primary != ScreenshotAction.COPY_TEXT &&
+                            primary != ScreenshotAction.SHARE
+                        ) {
+                            TextButton(
+                                onClick = {
+                                    val result = launcher.launch(
+                                        action = primary,
+                                        primaryValue = screenshot.primaryValue,
+                                        fullText = state.text,
+                                        firstUrl = state.entities.urls.firstOrNull(),
+                                        firstPhone = state.entities.phoneNumbers.firstOrNull(),
+                                        firstDate = state.entities.dates.firstOrNull(),
+                                        firstTime = state.entities.times.firstOrNull(),
+                                    )
+                                    val message = when (result) {
+                                        is ActionResult.Copied ->
+                                            if (result.showConfirmation) copiedMessage else null
+                                        is ActionResult.Failed -> result.message
+                                        ActionResult.NothingToDo, ActionResult.Launched -> null
+                                    }
+                                    message?.let {
+                                        scope.launch { snackbarHostState.showSnackbar(it) }
+                                    }
+                                },
+                            ) {
+                                Icon(
+                                    imageVector = primary.icon,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                )
+                                Text(
+                                    text = "  " + stringResource(primary.labelRes),
+                                    color = Color.White,
+                                )
+                            }
+                        }
 
                         TextButton(onClick = { showText = true }) {
                             Icon(

@@ -11,6 +11,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import com.shelfie.core.designsystem.component.FolderCreateDialog
 import com.shelfie.core.designsystem.component.MoveToFolderDialog
 import com.shelfie.core.designsystem.component.SelectionBar
@@ -284,6 +285,14 @@ fun SearchScreen(
         ?.let { f -> folders.firstOrNull { it.id == f.folderId } }
     val browsingCategoryRes = (selected as? ShelfFilter.Category)?.category?.labelRes
 
+    // Opening a result drops the search field's focus, so the soft keyboard comes
+    // down instead of staying up and covering the screenshot in the viewer.
+    val focusManager = LocalFocusManager.current
+    val openScreenshot: (Long) -> Unit = { id ->
+        focusManager.clearFocus()
+        onScreenshotClick(id)
+    }
+
     Box(modifier = modifier.fillMaxSize()) {
     Column(modifier = Modifier.fillMaxSize()) {
         OutlinedTextField(
@@ -322,7 +331,7 @@ fun SearchScreen(
                 query = committedQuery,
                 results = results,
                 loadText = viewModel::textFor,
-                onScreenshotClick = onScreenshotClick,
+                onScreenshotClick = openScreenshot,
             )
 
             selected != null -> Column(modifier = Modifier.fillMaxSize()) {
@@ -420,7 +429,7 @@ fun SearchScreen(
                     onSelect = viewModel::onFilterSelected,
                     onFolderLongPress = viewModel::onFolderLongPress,
                     onFolderToggle = viewModel::onFolderToggle,
-                    onScreenshotClick = onScreenshotClick,
+                    onScreenshotClick = openScreenshot,
                     onCreateFolder = { showCreateEmptyFolder = true },
                 )
             }
