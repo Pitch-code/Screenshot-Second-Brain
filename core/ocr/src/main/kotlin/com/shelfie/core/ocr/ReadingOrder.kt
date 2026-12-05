@@ -14,8 +14,11 @@ package com.shelfie.core.ocr
  *     Hindi and Marathi text is read too; see [ScriptMerge].
  * 4 — when the upright pass finds almost nothing, the image is re-read at 90/180/270
  *     so sideways and landscape text is no longer missed.
+ * 5 — classifier retuned: shopping pages no longer read as payments, and ration
+ *     cards plus more ID markers file under Government IDs. The text is unchanged,
+ *     but bumping here re-runs indexing so the existing library re-sorts.
  */
-const val TEXT_PIPELINE_VERSION = 4
+const val TEXT_PIPELINE_VERSION = 5
 
 /**
  * One recognised run of text, with where it sits on the image.
