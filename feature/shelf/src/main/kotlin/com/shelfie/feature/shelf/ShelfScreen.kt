@@ -265,20 +265,8 @@ fun ShelfScreen(
         )
     }
 
-    val upsell by viewModel.upsellPrompt.collectAsStateWithLifecycle()
     val price by viewModel.formattedPrice.collectAsStateWithLifecycle()
     val quota by viewModel.quotaState.collectAsStateWithLifecycle()
-    upsell?.let { prompt ->
-        UpsellDialog(
-            foundCount = prompt.foundCount,
-            freeLimit = prompt.freeLimit,
-            formattedPrice = price,
-            onContinueFree = viewModel::onUpsellDismissed,
-            onUnlock = {
-                (context as? android.app.Activity)?.let(viewModel::onUnlockRequested)
-            },
-        )
-    }
 
     Box(modifier = modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
