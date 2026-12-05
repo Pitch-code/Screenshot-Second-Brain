@@ -43,9 +43,9 @@ internal object CategorySignals {
             addAll(words("receipt", "invoice", "amount paid", "balance", "reference no", weight = 1.5))
             // A bare price is weak evidence on its own: it appears on shopping pages,
             // menus and tickets just as often as on a payment. Real payments carry the
-            // transactional words above, so the currency symbol only nudges — this is
-            // what stopped product screenshots being filed as payments.
-            addAll(patterns("""(?:₹|rs\.?|inr|\$|€|£|¥|₩|₽|฿)\s?[0-9]""", weight = 1.0))
+            // transactional words above, so the currency symbol only nudges (was 2.0) —
+            // this is what stopped product screenshots being filed as payments.
+            addAll(patterns("""(?:₹|rs\.?|inr|\$|€|£|¥|₩|₽|฿)\s?[0-9]""", weight = 1.5))
         },
 
         ScreenshotCategory.OTP_CODES to buildList {
