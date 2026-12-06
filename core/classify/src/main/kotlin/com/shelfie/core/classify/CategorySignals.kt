@@ -91,6 +91,32 @@ internal object CategorySignals {
             addAll(words("date of birth", "valid till", "valid until", "issued on", "elector", "dl no", "pds", "nfsa", weight = 1.5))
         },
 
+        ScreenshotCategory.TRAVEL to buildList {
+            addAll(words("hotel booking", "room booking", "check-in date", "check-out date", "travel itinerary", "holiday package", "tour package", "trip to", "nights stay", weight = 3.0))
+            addAll(words("airbnb", "oyo", "booking.com", "agoda", "trivago", "goibibo", "treebo", "fabhotels", "hotels.com", weight = 2.0))
+            addAll(words("hotel", "resort", "homestay", "guest house", "destination", "sightseeing", "itinerary", weight = 1.5))
+        },
+
+        ScreenshotCategory.HEALTH to buildList {
+            addAll(words("steps today", "calories burned", "heart rate", "blood pressure", "blood sugar", "prescription", "body mass index", "blood test", "medical report", "workout", weight = 3.0))
+            addAll(words("google fit", "samsung health", "fitbit", "cult.fit", "healthifyme", "strava", "kcal", "reps", "bpm", weight = 2.0))
+            addAll(words("exercise", "fitness", "diet", "steps", "calories", "pulse", weight = 1.5))
+            addAll(patterns("""\b[0-9]+\s?mg\b""", weight = 1.5))
+        },
+
+        ScreenshotCategory.BOOKS to buildList {
+            addAll(words("goodreads", "kindle", "audible", "isbn", "paperback", "hardcover", "ebook", "want to read", "currently reading", "reading list", weight = 3.0))
+            addAll(words("novel", "author", "book review", "chapters", "bookmark", weight = 2.0))
+            addAll(words("reading", "literature", "fiction", "non-fiction", weight = 1.5))
+        },
+
+        ScreenshotCategory.LINKS_ARTICLES to buildList {
+            addAll(words("min read", "upvotes", "downvotes", "read more", "continue reading", "share article", "posted by", weight = 3.0))
+            addAll(words("reddit", "subreddit", "quora", "wikipedia", "hacker news", weight = 2.0))
+            addAll(patterns("""\br/[a-z0-9_]{2,}""", """\bu/[a-z0-9_]{2,}""", weight = 2.5))
+            addAll(words("article", "blog post", "comments", "opinion", "published on", weight = 1.5))
+        },
+
         ScreenshotCategory.DOCUMENTS to buildList {
             addAll(words("certificate", "agreement", "policy number", "insurance policy", "offer letter", weight = 3.0))
             addAll(words("expiry date", "reference number", "registration no", "enrolment", weight = 1.5))

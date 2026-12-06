@@ -5,6 +5,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Chat
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.Badge
+import androidx.compose.material.icons.outlined.FitnessCenter
+import androidx.compose.material.icons.outlined.Luggage
+import androidx.compose.material.icons.outlined.MenuBook
+import androidx.compose.material.icons.outlined.Newspaper
 import androidx.compose.material.icons.outlined.ConfirmationNumber
 import androidx.compose.material.icons.outlined.Contacts
 import androidx.compose.material.icons.outlined.Description
@@ -53,6 +57,10 @@ val ScreenshotCategory.labelRes: Int
         ScreenshotCategory.STUDY -> R.string.category_study
         ScreenshotCategory.CONTACTS -> R.string.category_contacts
         ScreenshotCategory.GOVERNMENT_IDS -> R.string.category_government_ids
+        ScreenshotCategory.TRAVEL -> R.string.category_travel
+        ScreenshotCategory.HEALTH -> R.string.category_health
+        ScreenshotCategory.BOOKS -> R.string.category_books
+        ScreenshotCategory.LINKS_ARTICLES -> R.string.category_links
         ScreenshotCategory.NOT_SORTED -> R.string.category_not_sorted
     }
 
@@ -70,6 +78,10 @@ val ScreenshotCategory.icon: ImageVector
         ScreenshotCategory.STUDY -> Icons.Outlined.School
         ScreenshotCategory.CONTACTS -> Icons.Outlined.Contacts
         ScreenshotCategory.GOVERNMENT_IDS -> Icons.Outlined.Badge
+        ScreenshotCategory.TRAVEL -> Icons.Outlined.Luggage
+        ScreenshotCategory.HEALTH -> Icons.Outlined.FitnessCenter
+        ScreenshotCategory.BOOKS -> Icons.Outlined.MenuBook
+        ScreenshotCategory.LINKS_ARTICLES -> Icons.Outlined.Newspaper
         ScreenshotCategory.NOT_SORTED -> Icons.Outlined.Password
     }
 

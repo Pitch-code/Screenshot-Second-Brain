@@ -218,6 +218,40 @@ class ScreenshotClassifierTest {
         assertThat(result.primaryAction).isEqualTo(ScreenshotAction.DIAL_NUMBER)
     }
 
+    // ---------------------------------------------------- new categories
+
+    @Test
+    fun `classifies a hotel booking as travel`() {
+        val result = classifier.classify(
+            "OYO Hotel booking confirmed\nCheck-in date 12 Aug\nCheck-out date 14 Aug\n2 nights stay, New Delhi",
+        )
+        assertThat(result.category).isEqualTo(ScreenshotCategory.TRAVEL)
+    }
+
+    @Test
+    fun `classifies a fitness summary as health`() {
+        val result = classifier.classify(
+            "Google Fit\nSteps today 8,432\nCalories burned 320 kcal\nHeart rate 72 bpm",
+        )
+        assertThat(result.category).isEqualTo(ScreenshotCategory.HEALTH)
+    }
+
+    @Test
+    fun `classifies a reading app screenshot as books`() {
+        val result = classifier.classify(
+            "Goodreads\nCurrently reading Atomic Habits by James Clear\n4.3 avg rating · paperback",
+        )
+        assertThat(result.category).isEqualTo(ScreenshotCategory.BOOKS)
+    }
+
+    @Test
+    fun `classifies a reddit post as links and articles`() {
+        val result = classifier.classify(
+            "reddit\nr/india\nPosted by u/someone\n2.4k upvotes 312 comments",
+        )
+        assertThat(result.category).isEqualTo(ScreenshotCategory.LINKS_ARTICLES)
+    }
+
     // ---------------------------------------------------------- user rules
 
     @Test
@@ -328,6 +362,10 @@ class ScreenshotClassifierTest {
             "Myntra Roadster T-shirt ₹599 ₹1,299 54% OFF ADD TO BAG" to ScreenshotCategory.PRODUCTS,
             "Government of West Bengal Ration Card Fair Price Shop Public Distribution System" to ScreenshotCategory.GOVERNMENT_IDS,
             "Union of India Driving Licence DL No MH12 Ministry of Road Transport" to ScreenshotCategory.GOVERNMENT_IDS,
+            "OYO Hotel booking confirmed check-in date 12 Aug 2 nights stay Delhi" to ScreenshotCategory.TRAVEL,
+            "Google Fit steps today 8432 calories burned 320 kcal heart rate 72 bpm" to ScreenshotCategory.HEALTH,
+            "Goodreads currently reading Atomic Habits paperback book review" to ScreenshotCategory.BOOKS,
+            "reddit r/india posted by u/someone 2.4k upvotes 312 comments" to ScreenshotCategory.LINKS_ARTICLES,
         )
 
         val correct = corpus.count { (text, expected) ->

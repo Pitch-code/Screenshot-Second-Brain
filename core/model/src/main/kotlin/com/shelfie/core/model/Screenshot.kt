@@ -111,6 +111,18 @@ enum class ScreenshotCategory {
 
     /** Government-issued identity: Aadhaar, PAN, voter ID, passport, driving licence. */
     GOVERNMENT_IDS,
+
+    /** Hotel/accommodation bookings, itineraries and trip planning. */
+    TRAVEL,
+
+    /** Fitness and medical: workouts, step counts, prescriptions, reports. */
+    HEALTH,
+
+    /** Reading: ebooks, reading apps, book lists and reviews. */
+    BOOKS,
+
+    /** Saved web articles, news and forum/Reddit posts. */
+    LINKS_ARTICLES,
     NOT_SORTED,
 }
 

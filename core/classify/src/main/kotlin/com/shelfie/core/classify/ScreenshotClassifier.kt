@@ -121,7 +121,9 @@ class ScreenshotClassifier(
 
         ScreenshotCategory.PLACES, ScreenshotCategory.RECIPES,
         ScreenshotCategory.STUDY, ScreenshotCategory.CHATS,
-        ScreenshotCategory.GOVERNMENT_IDS,
+        ScreenshotCategory.GOVERNMENT_IDS, ScreenshotCategory.TRAVEL,
+        ScreenshotCategory.HEALTH, ScreenshotCategory.BOOKS,
+        ScreenshotCategory.LINKS_ARTICLES,
         -> firstMeaningfulLine(text)
 
         ScreenshotCategory.NOT_SORTED -> null
