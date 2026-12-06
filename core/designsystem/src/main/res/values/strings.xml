@@ -18,6 +18,10 @@
     <string name="category_study">Study</string>
     <string name="category_contacts">Contacts</string>
     <string name="category_government_ids">Government IDs</string>
+    <string name="category_travel">Travel &amp; trips</string>
+    <string name="category_health">Health &amp; fitness</string>
+    <string name="category_books">Books</string>
+    <string name="category_links">Links &amp; articles</string>
     <string name="category_not_sorted">Not sorted</string>
     <!-- Shown on a tile whose screenshot has not finished indexing yet. -->
     <string name="tile_reading">Reading…</string>

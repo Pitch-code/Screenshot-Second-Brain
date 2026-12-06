@@ -17,8 +17,10 @@ package com.shelfie.core.ocr
  * 5 — classifier retuned: shopping pages no longer read as payments, and ration
  *     cards plus more ID markers file under Government IDs. The text is unchanged,
  *     but bumping here re-runs indexing so the existing library re-sorts.
+ * 6 — new content categories added (Travel, Health, Books, Links & Articles); the
+ *     re-index re-sorts the existing library into them.
  */
-const val TEXT_PIPELINE_VERSION = 5
+const val TEXT_PIPELINE_VERSION = 6
 
 /**
  * One recognised run of text, with where it sits on the image.
