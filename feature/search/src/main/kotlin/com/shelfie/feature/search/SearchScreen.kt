@@ -15,6 +15,8 @@ import androidx.compose.ui.platform.LocalFocusManager
 import com.shelfie.core.designsystem.component.FolderCreateDialog
 import com.shelfie.core.designsystem.component.MoveToFolderDialog
 import com.shelfie.core.designsystem.component.SelectionBar
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -49,6 +51,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.ui.draw.clip
@@ -420,6 +423,13 @@ fun SearchScreen(
                         onClear = viewModel::clearFolderSelection,
                         onDelete = viewModel::onDeleteFoldersRequested,
                     )
+                } else {
+                    SourceAppRow(
+                        onPick = { keyword ->
+                            fieldText = keyword
+                            viewModel.onQueryChange(keyword)
+                        },
+                    )
                 }
                 BrowseList(
                     folders = state.folders,
@@ -442,6 +452,45 @@ fun SearchScreen(
         )
     }
 }
+
+/**
+ * Quick filters by the app a screenshot came from.
+ *
+ * Deliberately not stored per screenshot: each chip runs a text search for the app's
+ * name, which the recogniser has already read from the app's own on-screen chrome. No
+ * extra index, no database change, and it combines naturally with the rest of search.
+ */
+@Composable
+private fun SourceAppRow(onPick: (String) -> Unit, modifier: Modifier = Modifier) {
+    Column(modifier = modifier) {
+        SectionLabel(stringResource(R.string.find_section_apps))
+        Row(
+            modifier = Modifier
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            SOURCE_APPS.forEach { (label, keyword) ->
+                SuggestionChip(
+                    onClick = { onPick(keyword) },
+                    label = { Text(label) },
+                )
+            }
+        }
+    }
+}
+
+/** App label to the search keyword that finds its screenshots. */
+private val SOURCE_APPS: List<Pair<String, String>> = listOf(
+    "WhatsApp" to "whatsapp",
+    "Instagram" to "instagram",
+    "Facebook" to "facebook",
+    "Reddit" to "reddit",
+    "Telegram" to "telegram",
+    "Snapchat" to "snapchat",
+    "YouTube" to "youtube",
+    "X" to "twitter",
+)
 
 /** Folders first, then automatic categories. */
 @Composable

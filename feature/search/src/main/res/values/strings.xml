@@ -13,6 +13,7 @@
     <string name="find_new_folder">New folder</string>
     <string name="find_no_folders">No folders yet. Create one, then hold a screenshot to move it in.</string>
     <string name="find_section_categories">Sorted automatically</string>
+    <string name="find_section_apps">Search by app</string>
     <string name="find_back">Back to all folders</string>
     <string name="find_folder_empty_title">Nothing in here yet</string>
     <string name="find_folder_empty_body">Open a screenshot and tap Change to move it into this folder.</string>
