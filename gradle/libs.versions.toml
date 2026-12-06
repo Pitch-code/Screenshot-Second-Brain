@@ -30,6 +30,8 @@ exifinterface = "1.4.2"
 mlkitTextRecognition = "16.0.1"
 # Bundled Devanagari model, for Hindi/Marathi screenshots. Also ships in the APK.
 mlkitTextRecognitionDevanagari = "16.0.1"
+# Bundled image-labelling model, for the visual fallback on text-light screenshots.
+mlkitImageLabeling = "17.0.9"
 
 # Image loading. Only coil-compose is used: the coil-network-* artifacts would
 # declare INTERNET, which would break the no-network guarantee.
@@ -90,6 +92,7 @@ androidx-navigation-compose = { group = "androidx.navigation", name = "navigatio
 # download the model, which we cannot do without INTERNET.
 mlkit-text-recognition = { group = "com.google.mlkit", name = "text-recognition", version.ref = "mlkitTextRecognition" }
 mlkit-text-recognition-devanagari = { group = "com.google.mlkit", name = "text-recognition-devanagari", version.ref = "mlkitTextRecognitionDevanagari" }
+mlkit-image-labeling = { group = "com.google.mlkit", name = "image-labeling", version.ref = "mlkitImageLabeling" }
 androidx-exifinterface = { group = "androidx.exifinterface", name = "exifinterface", version.ref = "exifinterface" }
 
 # Images

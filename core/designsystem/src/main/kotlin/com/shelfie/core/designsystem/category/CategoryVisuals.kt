@@ -5,6 +5,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Chat
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.Badge
+import androidx.compose.material.icons.outlined.Checkroom
+import androidx.compose.material.icons.outlined.DirectionsCar
+import androidx.compose.material.icons.outlined.Fastfood
+import androidx.compose.material.icons.outlined.Landscape
+import androidx.compose.material.icons.outlined.Notes
+import androidx.compose.material.icons.outlined.Pets
+import androidx.compose.material.icons.outlined.Photo
 import androidx.compose.material.icons.outlined.FitnessCenter
 import androidx.compose.material.icons.outlined.Luggage
 import androidx.compose.material.icons.outlined.MenuBook
@@ -61,6 +68,13 @@ val ScreenshotCategory.labelRes: Int
         ScreenshotCategory.HEALTH -> R.string.category_health
         ScreenshotCategory.BOOKS -> R.string.category_books
         ScreenshotCategory.LINKS_ARTICLES -> R.string.category_links
+        ScreenshotCategory.PHOTOS -> R.string.category_photos
+        ScreenshotCategory.PETS_ANIMALS -> R.string.category_pets
+        ScreenshotCategory.VEHICLES -> R.string.category_vehicles
+        ScreenshotCategory.FOOD_PHOTOS -> R.string.category_food_photos
+        ScreenshotCategory.NATURE_SCENERY -> R.string.category_nature
+        ScreenshotCategory.FASHION_OUTFITS -> R.string.category_fashion
+        ScreenshotCategory.NOTES_PHOTO -> R.string.category_notes_photo
         ScreenshotCategory.NOT_SORTED -> R.string.category_not_sorted
     }
 
@@ -82,6 +96,13 @@ val ScreenshotCategory.icon: ImageVector
         ScreenshotCategory.HEALTH -> Icons.Outlined.FitnessCenter
         ScreenshotCategory.BOOKS -> Icons.Outlined.MenuBook
         ScreenshotCategory.LINKS_ARTICLES -> Icons.Outlined.Newspaper
+        ScreenshotCategory.PHOTOS -> Icons.Outlined.Photo
+        ScreenshotCategory.PETS_ANIMALS -> Icons.Outlined.Pets
+        ScreenshotCategory.VEHICLES -> Icons.Outlined.DirectionsCar
+        ScreenshotCategory.FOOD_PHOTOS -> Icons.Outlined.Fastfood
+        ScreenshotCategory.NATURE_SCENERY -> Icons.Outlined.Landscape
+        ScreenshotCategory.FASHION_OUTFITS -> Icons.Outlined.Checkroom
+        ScreenshotCategory.NOTES_PHOTO -> Icons.Outlined.Notes
         ScreenshotCategory.NOT_SORTED -> Icons.Outlined.Password
     }
 

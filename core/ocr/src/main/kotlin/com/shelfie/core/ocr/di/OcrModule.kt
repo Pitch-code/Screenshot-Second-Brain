@@ -2,6 +2,8 @@ package com.shelfie.core.ocr.di
 
 import android.content.ContentResolver
 import android.content.Context
+import com.shelfie.core.ocr.ImageLabelEngine
+import com.shelfie.core.ocr.MlKitImageLabelEngine
 import com.shelfie.core.ocr.MlKitTextRecognitionEngine
 import com.shelfie.core.ocr.TextRecognitionEngine
 import dagger.Binds
@@ -19,6 +21,10 @@ interface OcrModule {
     @Binds
     @Singleton
     fun bindTextRecognitionEngine(impl: MlKitTextRecognitionEngine): TextRecognitionEngine
+
+    @Binds
+    @Singleton
+    fun bindImageLabelEngine(impl: MlKitImageLabelEngine): ImageLabelEngine
 
     companion object {
         @Provides

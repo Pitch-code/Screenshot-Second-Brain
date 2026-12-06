@@ -22,6 +22,13 @@
     <string name="category_health">Health &amp; fitness</string>
     <string name="category_books">Books</string>
     <string name="category_links">Links &amp; articles</string>
+    <string name="category_photos">Photos</string>
+    <string name="category_pets">Pets &amp; animals</string>
+    <string name="category_vehicles">Vehicles</string>
+    <string name="category_food_photos">Food</string>
+    <string name="category_nature">Nature</string>
+    <string name="category_fashion">Fashion</string>
+    <string name="category_notes_photo">Notes &amp; docs</string>
     <string name="category_not_sorted">Not sorted</string>
     <!-- Shown on a tile whose screenshot has not finished indexing yet. -->
     <string name="tile_reading">Reading…</string>

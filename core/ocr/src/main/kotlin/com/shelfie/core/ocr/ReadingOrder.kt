@@ -19,8 +19,10 @@ package com.shelfie.core.ocr
  *     but bumping here re-runs indexing so the existing library re-sorts.
  * 6 — new content categories added (Travel, Health, Books, Links & Articles); the
  *     re-index re-sorts the existing library into them.
+ * 7 — visual fallback: text-light screenshots that stay unsorted are run through
+ *     image labelling and filed as Photos/Pets/Vehicles/Food/Nature/Fashion/Notes.
  */
-const val TEXT_PIPELINE_VERSION = 6
+const val TEXT_PIPELINE_VERSION = 7
 
 /**
  * One recognised run of text, with where it sits on the image.
