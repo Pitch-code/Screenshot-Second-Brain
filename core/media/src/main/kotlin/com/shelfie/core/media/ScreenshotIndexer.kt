@@ -2,11 +2,14 @@ package com.shelfie.core.media
 
 import androidx.core.net.toUri
 import com.shelfie.core.classify.ScreenshotClassifier
+import com.shelfie.core.classify.VisualCategories
 import com.shelfie.core.classify.UserRule
 import com.shelfie.core.database.dao.ScreenshotDao
 import com.shelfie.core.database.entity.ScreenshotEntity
 import com.shelfie.core.model.IndexState
+import com.shelfie.core.model.ScreenshotCategory
 import com.shelfie.core.ocr.ImageAnalyzer
+import com.shelfie.core.ocr.ImageLabelEngine
 import com.shelfie.core.ocr.OcrFailure
 import com.shelfie.core.ocr.OcrResult
 import com.shelfie.core.ocr.TextRecognitionEngine
@@ -26,6 +29,7 @@ class ScreenshotIndexer @Inject constructor(
     private val recognitionEngine: TextRecognitionEngine,
     private val classifier: ScreenshotClassifier,
     private val imageAnalyzer: ImageAnalyzer,
+    private val imageLabelEngine: ImageLabelEngine,
 ) {
 
     /**
@@ -45,7 +49,21 @@ class ScreenshotIndexer @Inject constructor(
 
         return when (val result = recognitionEngine.recognize(uri)) {
             is OcrResult.Success -> {
-                val classification = classifier.classify(result.text, rules)
+                var classification = classifier.classify(result.text, rules)
+
+                // Visual fallback. A screenshot the text classifier could not place
+                // and that has almost no text to read is probably a picture, so ask
+                // the image labeller what it shows. Gated tightly — only unsorted,
+                // text-light screenshots pay for a second model — and a label miss
+                // just leaves it unsorted.
+                if (classification.category == ScreenshotCategory.NOT_SORTED &&
+                    result.text.trim().length < VISUAL_FALLBACK_MAX_CHARS
+                ) {
+                    val visual = VisualCategories.categoryFor(imageLabelEngine.label(uri))
+                    if (visual != null) {
+                        classification = classification.copy(category = visual, confidence = 0.5)
+                    }
+                }
 
                 // Duplicate and blur signals for Cleanup. Decoded at ~64px, so
                 // this is cheap; a failure here must not fail the index.
@@ -115,6 +133,14 @@ class ScreenshotIndexer @Inject constructor(
                 }
             }
         }
+    }
+
+    private companion object {
+        /**
+         * Above a handful of characters a screenshot is text — classify it by words,
+         * not pixels. Below it, and still unsorted, it is worth a visual look.
+         */
+        const val VISUAL_FALLBACK_MAX_CHARS = 16
     }
 }
 

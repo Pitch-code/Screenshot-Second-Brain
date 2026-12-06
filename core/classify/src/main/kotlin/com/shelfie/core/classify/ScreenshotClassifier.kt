@@ -126,7 +126,12 @@ class ScreenshotClassifier(
         ScreenshotCategory.LINKS_ARTICLES,
         -> firstMeaningfulLine(text)
 
-        ScreenshotCategory.NOT_SORTED -> null
+        ScreenshotCategory.PHOTOS, ScreenshotCategory.PETS_ANIMALS,
+        ScreenshotCategory.VEHICLES, ScreenshotCategory.FOOD_PHOTOS,
+        ScreenshotCategory.NATURE_SCENERY, ScreenshotCategory.FASHION_OUTFITS,
+        ScreenshotCategory.NOTES_PHOTO,
+        ScreenshotCategory.NOT_SORTED,
+        -> null
     }
 
     private fun primaryActionFor(

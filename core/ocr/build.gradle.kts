@@ -26,6 +26,10 @@ dependencies {
     // no-network guarantee is unchanged.
     implementation(libs.mlkit.text.recognition.devanagari)
 
+    // Bundled image-labelling model: the visual fallback for text-light
+    // screenshots (photos, snapshots). Also in-APK, so still no network.
+    implementation(libs.mlkit.image.labeling)
+
     // BitmapDecoder's correctness depends on real BitmapFactory semantics
     // (inJustDecodeBounds makes decodeStream return null on success). Stubbed
     // unit tests cannot express that, so these tests need a real framework.

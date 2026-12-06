@@ -123,6 +123,29 @@ enum class ScreenshotCategory {
 
     /** Saved web articles, news and forum/Reddit posts. */
     LINKS_ARTICLES,
+
+    // Visual categories: assigned by image labelling when a screenshot has little
+    // or no text to read. They describe what the picture shows, not words in it.
+    /** Photos of people — portraits, selfies, group photos. */
+    PHOTOS,
+
+    /** Photos of animals and pets. */
+    PETS_ANIMALS,
+
+    /** Photos of cars, bikes and other vehicles. */
+    VEHICLES,
+
+    /** Photos of food and dishes. */
+    FOOD_PHOTOS,
+
+    /** Scenery: landscapes, plants, sky, water. */
+    NATURE_SCENERY,
+
+    /** Clothing, footwear and fashion. */
+    FASHION_OUTFITS,
+
+    /** Photographed notes, handwriting and paper documents. */
+    NOTES_PHOTO,
     NOT_SORTED,
 }
 
