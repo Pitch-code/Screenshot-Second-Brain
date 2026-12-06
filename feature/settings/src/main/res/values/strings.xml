@@ -49,6 +49,18 @@
     <string name="settings_restore_cta">Restore</string>
     <string name="settings_restore_success">Purchase restored. Everything is unlocked.</string>
     <string name="settings_restore_none">No purchase found on this Google account.</string>
+
+    <!-- Supporter codes. An offline, Play-free unlock the developer can hand to a
+         friend. Validated on-device against stored hashes; no network, no account. -->
+    <string name="settings_redeem_title">Have a supporter code?</string>
+    <string name="settings_redeem_detail">Got a code from the developer? Enter it to unlock the full version.</string>
+    <string name="settings_redeem_cta">Enter code</string>
+    <string name="settings_redeem_dialog_title">Redeem supporter code</string>
+    <string name="settings_redeem_dialog_detail">Type the code exactly as you received it. Capitals and dashes don\'t matter.</string>
+    <string name="settings_redeem_hint">Supporter code</string>
+    <string name="settings_redeem_confirm">Redeem</string>
+    <string name="settings_redeem_success">Unlocked. Thank you for the support!</string>
+    <string name="settings_redeem_invalid">That code didn\'t work. Check it and try again.</string>
     <string name="settings_section_about">About</string>
 
     <!-- Purchase -->
