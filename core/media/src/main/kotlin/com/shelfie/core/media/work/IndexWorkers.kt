@@ -34,6 +34,10 @@ class RecentIndexWorker @AssistedInject constructor(
 ) : CoroutineWorker(context, params) {
 
     override suspend fun doWork(): Result {
+        // Recover rows a previous run left IN_PROGRESS when the process was killed
+        // mid-item. The work queue ignores IN_PROGRESS, so without this they are
+        // orphaned until the next manual app open and hold the progress banner open.
+        runCatching { repository.requeueStaleWork() }
         repository.discoverAll()
         return when (
             indexBatch(
@@ -44,7 +48,7 @@ class RecentIndexWorker @AssistedInject constructor(
                 reportProgress = { done, total -> setProgress(indexProgressData(done, total)) },
             )
         ) {
-            BatchOutcome.Completed -> Result.success()
+            BatchOutcome.Completed, BatchOutcome.AccessLost -> Result.success()
             BatchOutcome.Retry -> Result.retry()
         }
     }
@@ -53,14 +57,22 @@ class RecentIndexWorker @AssistedInject constructor(
 /**
  * Tier 3 — the backlog.
  *
- * Constrained to idle **and** charging. Those two constraints are the difference
- * between "this app organised my screenshots" and "this app melted my phone",
- * and they are the reason we can index thousands of images without the user ever
- * noticing.
+ * Runs only when the battery is not low (see [IndexScheduler.scheduleBacklog] for
+ * why idle+charging was dropped). It stays unobtrusive by being chunked and
+ * battery-aware rather than by waiting for a device state that aggressive OEM phones
+ * may never grant in the background.
  *
- * Chunked and checkpointed: each run handles [IndexTierPolicy.BACKLOG_CHUNK]
- * items, persists them, then reschedules itself if work remains. Progress lives
- * in the database, never in memory, so process death costs at most one chunk.
+ * Chunked and checkpointed: it indexes in [IndexTierPolicy.BACKLOG_CHUNK] chunks,
+ * persisting each to the database, and keeps draining chunks within one run until
+ * either the backlog is empty or [IndexTierPolicy.BACKLOG_RUN_BUDGET_MILLIS] is
+ * spent — then hands back to WorkManager. Progress lives in the database, never in
+ * memory, so process death costs at most one chunk.
+ *
+ * Draining several chunks per run, rather than one chunk then an immediate retry,
+ * matters: `Result.retry()` carries WorkManager's exponential backoff, so a worker
+ * that returned after every 50 items slowed to minutes-then-hours between chunks and
+ * a large backlog could take days. Looping within a bounded time budget keeps the
+ * common case to a single run while still yielding the device periodically.
  */
 @HiltWorker
 class BacklogIndexWorker @AssistedInject constructor(
@@ -72,24 +84,32 @@ class BacklogIndexWorker @AssistedInject constructor(
 ) : CoroutineWorker(context, params) {
 
     override suspend fun doWork(): Result {
+        // Recover rows orphaned IN_PROGRESS by a killed run before draining, or they
+        // stay stuck forever (the queue only looks at PENDING/FAILED).
+        runCatching { repository.requeueStaleWork() }
         repository.discoverAll()
 
-        val outcome = indexBatch(
-            repository = repository,
-            indexer = indexer,
-            quota = quota,
-            batchSize = IndexTierPolicy.BACKLOG_CHUNK,
-            reportProgress = { done, total -> setProgress(indexProgressData(done, total)) },
-        )
+        val deadline = System.currentTimeMillis() + IndexTierPolicy.BACKLOG_RUN_BUDGET_MILLIS
+        while (true) {
+            val outcome = indexBatch(
+                repository = repository,
+                indexer = indexer,
+                quota = quota,
+                batchSize = IndexTierPolicy.BACKLOG_CHUNK,
+                reportProgress = { done, total -> setProgress(indexProgressData(done, total)) },
+            )
+            if (outcome == BatchOutcome.Retry) return Result.retry()
 
-        // If items remain, ask WorkManager to run us again rather than looping
-        // here — that way the idle/charging constraints are re-evaluated and we
-        // never hold the device awake.
-        val remaining = repository.nextPending(1).isNotEmpty()
-        return when {
-            outcome == BatchOutcome.Retry -> Result.retry()
-            remaining -> Result.retry()
-            else -> Result.success()
+            // Access revoked mid-run: stop rather than spin on a backlog we can no
+            // longer read. The remaining rows wait for access to return.
+            if (outcome == BatchOutcome.AccessLost) return Result.success()
+
+            // Drained: nothing left to do.
+            if (repository.nextPending(1).isEmpty()) return Result.success()
+
+            // Work remains. Keep going in this run until the budget is spent, then
+            // yield to WorkManager so we never hold the device for long stretches.
+            if (System.currentTimeMillis() >= deadline) return Result.retry()
         }
     }
 }
@@ -122,8 +142,13 @@ class ReconcileWorker @AssistedInject constructor(
     }
 }
 
-/** Result of a batch, kept separate from androidx.work's restricted Result API. */
-private enum class BatchOutcome { Completed, Retry }
+/**
+ * Result of a batch, kept separate from androidx.work's restricted Result API.
+ *
+ * [AccessLost] is distinct from [Completed] so a caller draining many chunks in a
+ * loop can stop immediately rather than spinning on a backlog it can no longer read.
+ */
+private enum class BatchOutcome { Completed, Retry, AccessLost }
 
 /**
  * Shared batch loop.
@@ -164,7 +189,7 @@ private suspend fun indexBatch(
 
         if (outcome == IndexOutcome.AccessLost) {
             // Not a failure: the user revoked access, which is their right.
-            return BatchOutcome.Completed
+            return BatchOutcome.AccessLost
         }
 
         processed++

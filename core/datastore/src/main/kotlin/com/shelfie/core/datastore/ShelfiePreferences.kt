@@ -33,9 +33,21 @@ class ShelfiePreferences @Inject constructor(
     val onboardingComplete: Flow<Boolean> =
         dataStore.data.map { it[KEY_ONBOARDING_COMPLETE] ?: false }
 
-    /** Entitlement is cached locally so the app works with no network at all. */
+    /**
+     * Entitlement is cached locally so the app works with no network at all.
+     *
+     * True when the user owns the full version by **either** route: a Play purchase
+     * (`KEY_FULL_VERSION`, which Play's restore check keeps in sync) **or** a
+     * developer-issued supporter code (`KEY_SUPPORTER_UNLOCKED`).
+     *
+     * The two are kept in separate keys on purpose. The restore path sets the Play
+     * flag to false whenever Play reports no purchase — which is correct for a
+     * refund, but would wrongly revoke a supporter unlock on every launch if the two
+     * shared one key. Keeping them apart means a supporter unlock survives the
+     * launch-time Play check, while a real refund still clears the Play purchase.
+     */
     val isFullVersion: Flow<Boolean> =
-        dataStore.data.map { it[KEY_FULL_VERSION] ?: false }
+        dataStore.data.map { (it[KEY_FULL_VERSION] ?: false) || (it[KEY_SUPPORTER_UNLOCKED] ?: false) }
 
     val lastReconcileAt: Flow<Long> = dataStore.data.map { it[KEY_LAST_RECONCILE] ?: 0L }
 
@@ -121,6 +133,15 @@ class ShelfiePreferences @Inject constructor(
         dataStore.edit { it[KEY_FULL_VERSION] = purchased }
     }
 
+    /**
+     * Records a supporter-code unlock. Deliberately separate from [setFullVersion]
+     * so the launch-time Play restore check, which may clear the Play purchase flag,
+     * can never revoke it.
+     */
+    suspend fun setSupporterUnlocked(unlocked: Boolean) {
+        dataStore.edit { it[KEY_SUPPORTER_UNLOCKED] = unlocked }
+    }
+
     suspend fun setDynamicColor(enabled: Boolean) {
         dataStore.edit { it[KEY_DYNAMIC_COLOR] = enabled }
     }
@@ -153,6 +174,7 @@ class ShelfiePreferences @Inject constructor(
         val KEY_WATERMARK = longPreferencesKey("mediastore_watermark_seconds")
         val KEY_ONBOARDING_COMPLETE = booleanPreferencesKey("onboarding_complete")
         val KEY_FULL_VERSION = booleanPreferencesKey("full_version_purchased")
+        val KEY_SUPPORTER_UNLOCKED = booleanPreferencesKey("supporter_unlocked")
         val KEY_LAST_RECONCILE = longPreferencesKey("last_reconcile_seconds")
         val KEY_TEXT_PIPELINE_VERSION = intPreferencesKey("text_pipeline_version")
         val KEY_THEME_MODE = stringPreferencesKey("theme_mode")

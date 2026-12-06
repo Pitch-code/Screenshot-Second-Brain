@@ -200,14 +200,19 @@ class ShelfieBilling @Inject constructor(
      * Grants the unlock from a developer-issued supporter code, with no Play
      * involvement at all.
      *
-     * On a valid code this writes the same cached entitlement flag the purchase and
-     * restore paths write, so everything downstream — the free-limit gate, the
-     * upgrade banners, the "Unlocked" state — treats it identically to a purchase.
+     * On a valid code this sets a durable supporter-unlock flag that feeds the same
+     * cached entitlement the purchase path produces, so everything downstream — the
+     * free-limit gate, the upgrade banners, the "Unlocked" state — treats it
+     * identically to a purchase. Unlike the purchase flag, it is never touched by
+     * the launch-time Play restore check, so it survives app restarts offline.
      * An invalid code changes nothing. Returns whether the code was accepted.
      */
     suspend fun redeemSupporterCode(code: String): Boolean {
         if (!SupporterCodes.isValid(code)) return false
-        preferences.setFullVersion(true)
+        // The supporter flag, not the Play purchase flag: the launch-time restore
+        // check clears the Play flag when Play reports no purchase, which would
+        // otherwise revoke this unlock on the next app open.
+        preferences.setSupporterUnlocked(true)
         _billingState.value = BillingState.Owned
         return true
     }

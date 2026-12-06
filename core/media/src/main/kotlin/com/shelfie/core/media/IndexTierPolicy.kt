@@ -26,10 +26,21 @@ object IndexTierPolicy {
     const val RECENT_BATCH = 500
 
     /**
-     * Tier 3 — the backlog. Chunked so each worker run finishes well inside its
-     * execution window and checkpoints progress to the database.
+     * Tier 3 — the backlog. Chunked so each chunk checkpoints progress to the
+     * database and process death costs at most one chunk.
      */
     const val BACKLOG_CHUNK = 50
+
+    /**
+     * How long a single backlog run keeps draining chunks before yielding to
+     * WorkManager.
+     *
+     * Comfortably inside WorkManager's ~10-minute execution window, so a run ends on
+     * its own terms rather than being killed. Long enough that a free user's entire
+     * backlog — which is mostly OCR-free quota holds — finishes in one run, and a
+     * paid user makes hundreds of items of progress per run instead of 50.
+     */
+    const val BACKLOG_RUN_BUDGET_MILLIS = 4L * 60L * 1000L
 
     /**
      * Small batch read when the shelf resumes, so a screenshot taken while the
