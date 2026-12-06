@@ -111,6 +111,31 @@ class ScreenshotClassifierTest {
         assertThat(result.primaryAction).isEqualTo(ScreenshotAction.OPEN_LINK)
     }
 
+    @Test
+    fun `an Amazon product page is products, not payments, despite the price`() {
+        val result = classifier.classify(
+            """
+            Amazon.in
+            Apple iPhone 15 (128 GB) - Blue
+            M.R.P.: ₹79,900
+            ₹69,999 (12% off)
+            FREE delivery Tomorrow
+            Add to Cart
+            Buy Now
+            Sold by Appario Retail Private Ltd
+            """.trimIndent(),
+        )
+        assertThat(result.category).isEqualTo(ScreenshotCategory.PRODUCTS)
+    }
+
+    @Test
+    fun `a Myntra product page is products`() {
+        val result = classifier.classify(
+            "Myntra\nRoadster Men T-shirt\n₹599 ₹1,299 54% OFF\nADD TO BAG\nADD TO WISHLIST",
+        )
+        assertThat(result.category).isEqualTo(ScreenshotCategory.PRODUCTS)
+    }
+
     // ------------------------------------------------------------- recipes
 
     @Test
@@ -144,6 +169,30 @@ class ScreenshotClassifierTest {
     fun `classifies an id document`() {
         val result = classifier.classify(
             "Government of India\nAadhaar\nDate of Birth: 12/03/1994\nValid until further notice",
+        )
+        assertThat(result.category).isEqualTo(ScreenshotCategory.GOVERNMENT_IDS)
+    }
+
+    @Test
+    fun `classifies a ration card as a government id`() {
+        val result = classifier.classify(
+            "Government of West Bengal\nDigital Ration Card\nFair Price Shop\nPublic Distribution System\nHead of Family",
+        )
+        assertThat(result.category).isEqualTo(ScreenshotCategory.GOVERNMENT_IDS)
+    }
+
+    @Test
+    fun `classifies a driving licence as a government id`() {
+        val result = classifier.classify(
+            "Union of India\nDriving Licence\nDL No MH12 20200012345\nValid Till 15-06-2040\nMinistry of Road Transport",
+        )
+        assertThat(result.category).isEqualTo(ScreenshotCategory.GOVERNMENT_IDS)
+    }
+
+    @Test
+    fun `classifies a voter id as a government id`() {
+        val result = classifier.classify(
+            "Election Commission of India\nElector Photo Identity Card\nEPIC No ABC1234567",
         )
         assertThat(result.category).isEqualTo(ScreenshotCategory.GOVERNMENT_IDS)
     }
@@ -275,6 +324,10 @@ class ScreenshotClassifierTest {
             "Uber 3.1 km away ETA 7 min get directions" to ScreenshotCategory.PLACES,
             "Semester 4 syllabus chapter 6 assignment marks 25" to ScreenshotCategory.STUDY,
             "Add to contacts mobile no 7012345678" to ScreenshotCategory.CONTACTS,
+            "Amazon.in Apple iPhone 15 M.R.P. ₹79,900 ₹69,999 Add to Cart Buy Now Sold by Appario Retail" to ScreenshotCategory.PRODUCTS,
+            "Myntra Roadster T-shirt ₹599 ₹1,299 54% OFF ADD TO BAG" to ScreenshotCategory.PRODUCTS,
+            "Government of West Bengal Ration Card Fair Price Shop Public Distribution System" to ScreenshotCategory.GOVERNMENT_IDS,
+            "Union of India Driving Licence DL No MH12 Ministry of Road Transport" to ScreenshotCategory.GOVERNMENT_IDS,
         )
 
         val correct = corpus.count { (text, expected) ->

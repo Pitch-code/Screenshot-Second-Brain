@@ -37,11 +37,15 @@ internal object CategorySignals {
 
     val table: Map<ScreenshotCategory, List<Signal>> = mapOf(
         ScreenshotCategory.PAYMENTS to buildList {
-            addAll(words("payment successful", "paid to", "transaction successful", "payment of", "debited", "credited", "sent to", "money sent", "transfer successful", weight = 3.0))
-            addAll(words("upi", "utr", "imps", "neft", "rtgs", "upi id", "bank account", weight = 2.0))
+            addAll(words("payment successful", "paid to", "transaction successful", "payment of", "debited", "credited", "sent to", "money sent", "transfer successful", "payment received", weight = 3.0))
+            addAll(words("upi", "utr", "imps", "neft", "rtgs", "upi id", "bank account", "transaction id", weight = 2.0))
             addAll(words("paytm", "phonepe", "google pay", "gpay", "bhim", "amazon pay", "razorpay", weight = 2.0))
-            addAll(words("receipt", "invoice", "amount", "balance", "transaction id", "reference no", weight = 1.5))
-            addAll(patterns("""(?:₹|rs\.?|inr|\$|€|£|¥|₩|₽|฿)\s?[0-9]""", weight = 2.0))
+            addAll(words("receipt", "invoice", "amount paid", "balance", "reference no", weight = 1.5))
+            // A bare price is weak evidence on its own: it appears on shopping pages,
+            // menus and tickets just as often as on a payment. Real payments carry the
+            // transactional words above, so the currency symbol only nudges (was 2.0) —
+            // this is what stopped product screenshots being filed as payments.
+            addAll(patterns("""(?:₹|rs\.?|inr|\$|€|£|¥|₩|₽|฿)\s?[0-9]""", weight = 1.5))
         },
 
         ScreenshotCategory.OTP_CODES to buildList {
@@ -64,9 +68,12 @@ internal object CategorySignals {
         },
 
         ScreenshotCategory.PRODUCTS to buildList {
-            addAll(words("add to cart", "buy now", "add to bag", "out of stock", "in stock", "free delivery", "delivery by", "order now", "checkout", weight = 3.0))
-            addAll(words("amazon", "flipkart", "myntra", "meesho", "ajio", "nykaa", "blinkit", "zepto", "bigbasket", weight = 2.0))
-            addAll(words("offer price", "mrp", "discount", "off", "ratings", "reviews", "wishlist", "deal of the day", weight = 1.5))
+            // Distinctive shopping-cart vocabulary from the major marketplaces. These
+            // phrases almost never appear outside a store, so they settle it.
+            addAll(words("add to cart", "buy now", "add to bag", "add to wishlist", "add to wish list", "place order", "order summary", "proceed to buy", "sold by", "deliver to", "free delivery", "cash on delivery", "bank offer", "no cost emi", "in stock", "out of stock", "inclusive of all taxes", "secure transaction", weight = 3.0))
+            addAll(words("amazon", "flipkart", "myntra", "meesho", "ajio", "nykaa", "blinkit", "zepto", "bigbasket", "snapdeal", "tata cliq", "jiomart", "firstcry", "croma", weight = 2.0))
+            addAll(words("offer price", "mrp", "m.r.p", "discount", "ratings", "reviews", "wishlist", "deal of the day", "coupon", "you save", "bestseller", "quantity", weight = 1.5))
+            addAll(patterns("""[0-9]+\s*%\s*off\b""", weight = 1.5))
         },
 
         ScreenshotCategory.CHATS to buildList {
@@ -76,9 +83,12 @@ internal object CategorySignals {
         },
 
         ScreenshotCategory.GOVERNMENT_IDS to buildList {
-            addAll(words("aadhaar", "aadhar", "pan card", "permanent account number", "voter id", "epic no", "passport no", "passport number", "driving licence", "driving license", weight = 3.0))
-            addAll(words("government of india", "unique identification authority", "uidai", "election commission of india", "income tax department", weight = 2.0))
-            addAll(words("date of birth", "valid till", "valid until", "issued on", weight = 1.5))
+            // The document names themselves.
+            addAll(words("aadhaar", "aadhar", "pan card", "permanent account number", "voter id", "epic no", "passport no", "passport number", "driving licence", "driving license", "ration card", "food security card", weight = 3.0))
+            // The issuing authorities and schemes printed on them, which still identify
+            // the document when the recogniser mangles the card-specific fields.
+            addAll(words("government of india", "govt. of india", "unique identification authority", "uidai", "election commission of india", "income tax department", "ministry of road transport", "union of india", "fair price shop", "public distribution system", "national food security act", weight = 2.0))
+            addAll(words("date of birth", "valid till", "valid until", "issued on", "elector", "dl no", "pds", "nfsa", weight = 1.5))
         },
 
         ScreenshotCategory.DOCUMENTS to buildList {
