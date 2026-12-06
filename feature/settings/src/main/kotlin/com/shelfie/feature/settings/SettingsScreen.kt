@@ -20,6 +20,7 @@ import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Lock
 import androidx.biometric.BiometricManager
+import androidx.compose.material.icons.outlined.Redeem
 import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.StarBorder
 import com.shelfie.core.model.IndexState
@@ -84,7 +85,18 @@ fun SettingsScreen(
     var copyRequested by remember { mutableStateOf(false) }
     var diagnosticsExpanded by remember { mutableStateOf(false) }
     var showFolderPicker by remember { mutableStateOf(false) }
+    var showRedeemDialog by remember { mutableStateOf(false) }
     val folderPicker by viewModel.folderPickerState.collectAsStateWithLifecycle()
+
+    if (showRedeemDialog) {
+        RedeemCodeDialog(
+            onDismiss = { showRedeemDialog = false },
+            onRedeem = { code ->
+                viewModel.onRedeemCode(code)
+                showRedeemDialog = false
+            },
+        )
+    }
 
     if (showFolderPicker) {
         FolderChoiceDialog(
@@ -157,6 +169,29 @@ fun SettingsScreen(
                         }
                     },
                 )
+            }
+
+            // Offline unlock via a developer-issued code. Only offered while locked:
+            // a user who already has the full version has nothing to redeem.
+            if (!(state.quota.isUnlimited || state.billing is BillingState.Owned)) {
+                item {
+                    ListItem(
+                        leadingContent = {
+                            Icon(Icons.Outlined.Redeem, contentDescription = null)
+                        },
+                        headlineContent = {
+                            Text(stringResource(R.string.settings_redeem_title))
+                        },
+                        supportingContent = {
+                            Text(stringResource(R.string.settings_redeem_detail))
+                        },
+                        trailingContent = {
+                            TextButton(onClick = { showRedeemDialog = true }) {
+                                Text(stringResource(R.string.settings_redeem_cta))
+                            }
+                        },
+                    )
+                }
             }
 
             item { SectionHeader(stringResource(R.string.settings_section_access)) }

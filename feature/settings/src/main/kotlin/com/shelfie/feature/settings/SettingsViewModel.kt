@@ -122,6 +122,32 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Redeems a developer-issued supporter code. On success it mirrors the purchase
+     * path exactly: release every held-back screenshot and re-schedule indexing, so
+     * a redeemed user is not left unlocked but with a half-built index.
+     */
+    fun onRedeemCode(code: String) {
+        viewModelScope.launch {
+            val accepted = runCatching { billing.redeemSupporterCode(code) }.getOrDefault(false)
+            if (accepted) {
+                val released = quota.releaseAll()
+                scheduler.scheduleAll()
+                message.value = if (released > 0) {
+                    UiMessage.Plural(
+                        R.plurals.settings_purchase_reindexing,
+                        released,
+                        listOf(released),
+                    )
+                } else {
+                    UiMessage.Text(R.string.settings_redeem_success)
+                }
+            } else {
+                message.value = UiMessage.Text(R.string.settings_redeem_invalid)
+            }
+        }
+    }
+
     fun onAppLockChanged(enabled: Boolean) {
         viewModelScope.launch { preferences.setAppLockEnabled(enabled) }
     }
