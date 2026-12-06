@@ -52,16 +52,24 @@ class IndexScheduler @Inject constructor(
     }
 
     /**
-     * Tier 3. The constraints here are the whole point: the backlog only runs
-     * when the device is idle, charging, and not low on battery. The user should
-     * never feel this work happening.
+     * Tier 3 — the backlog.
+     *
+     * Previously gated on idle **and** charging **and** battery-not-low. That was
+     * meant to keep the work invisible, but on aggressive OEM phones (common in
+     * India) "idle and charging" is frequently never granted to a backgrounded app,
+     * so the backlog simply never ran: a large library would sit for hours or days
+     * with most screenshots unindexed and the "Reading…" banner stuck at a fixed
+     * count.
+     *
+     * Now gated only on battery-not-low. The work stays gentle by other means — it
+     * is chunked, checkpointed to the database, and for free users most of the
+     * backlog is handled by the OCR-free quota hold rather than recognition — but it
+     * can actually make progress during ordinary use.
      */
     fun scheduleBacklog() {
         val request = OneTimeWorkRequestBuilder<BacklogIndexWorker>()
             .setConstraints(
                 Constraints.Builder()
-                    .setRequiresDeviceIdle(true)
-                    .setRequiresCharging(true)
                     .setRequiresBatteryNotLow(true)
                     .setRequiredNetworkType(NetworkType.NOT_REQUIRED)
                     .build(),
