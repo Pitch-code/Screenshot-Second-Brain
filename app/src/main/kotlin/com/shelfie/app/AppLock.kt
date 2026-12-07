@@ -14,7 +14,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -104,72 +104,81 @@ fun AppLockGate(
     }
 
     var unlocked by remember { mutableStateOf(false) }
-    var promptVisible by remember { mutableStateOf(false) }
 
     val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffectOnStop(lifecycleOwner) {
-        unlocked = false
-        promptVisible = false
-    }
 
     val title = stringResource(R.string.lock_prompt_title)
     val subtitle = stringResource(R.string.lock_prompt_subtitle)
 
-    val authenticate: () -> Unit = remember(activity) {
-        {
-            if (!promptVisible) {
-                promptVisible = true
-                val executor = Executor { command -> command.run() }
-                val prompt = BiometricPrompt(
-                    activity,
-                    executor,
-                    object : BiometricPrompt.AuthenticationCallback() {
-                        override fun onAuthenticationSucceeded(
-                            result: BiometricPrompt.AuthenticationResult,
-                        ) {
-                            promptVisible = false
-                            unlocked = true
-                        }
+    // Built once per activity, with a stable callback, rather than a fresh prompt per
+    // tap. A new BiometricPrompt on every click registers a new BiometricFragment
+    // against the activity, and if a previous one has not finished tearing down the
+    // new authenticate() is swallowed with no callback — which is how the prompt
+    // stopped appearing.
+    val prompt = remember(activity) {
+        BiometricPrompt(
+            activity,
+            Executor { command -> command.run() },
+            object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(
+                    result: BiometricPrompt.AuthenticationResult,
+                ) {
+                    unlocked = true
+                }
 
-                        override fun onAuthenticationError(
-                            errorCode: Int,
-                            errString: CharSequence,
-                        ) {
-                            // Stays locked, with a retry button. No message shown: the
-                            // system prompt has already said why, and repeating it in
-                            // the app would only be a second place to keep correct.
-                            promptVisible = false
-                        }
+                override fun onAuthenticationError(
+                    errorCode: Int,
+                    errString: CharSequence,
+                ) {
+                    // Stays locked, with a retry button. No message shown: the system
+                    // prompt has already said why, and repeating it in the app would
+                    // only be a second place to keep correct.
+                }
 
-                        // onAuthenticationFailed is not overridden. A single wrong
-                        // finger is not an error; the system prompt handles retries
-                        // itself and stays on screen.
-                    },
-                )
-
-                prompt.authenticate(
-                    BiometricPrompt.PromptInfo.Builder()
-                        .setTitle(title)
-                        .setSubtitle(subtitle)
-                        .setAllowedAuthenticators(ALLOWED_AUTHENTICATORS)
-                        // No negative button. Setting one alongside DEVICE_CREDENTIAL
-                        // throws, because the credential path supplies its own cancel.
-                        .build(),
-                )
-            }
-        }
+                // onAuthenticationFailed is not overridden. A single wrong finger is
+                // not an error; the system prompt handles retries itself.
+            },
+        )
     }
 
-    // Asks as soon as the app is shown, so unlocking is one gesture rather than a tap
-    // followed by a gesture.
-    LaunchedEffect(unlocked) {
-        if (!unlocked) authenticate()
+    val promptInfo = remember(title, subtitle) {
+        BiometricPrompt.PromptInfo.Builder()
+            .setTitle(title)
+            .setSubtitle(subtitle)
+            .setAllowedAuthenticators(ALLOWED_AUTHENTICATORS)
+            // No negative button. Setting one alongside DEVICE_CREDENTIAL throws,
+            // because the credential path supplies its own cancel.
+            .build()
+    }
+
+    // Shows the system prompt whenever the app is locked. Driven directly by the
+    // lifecycle rather than by an "is a prompt showing" flag: that flag could strand
+    // true and then block every retry. This cannot — the worst case is a redundant
+    // authenticate() call on an already-visible prompt, which the system coalesces.
+    val requestAuth: () -> Unit = remember(prompt, promptInfo) {
+        { if (!unlocked) runCatching { prompt.authenticate(promptInfo) } }
+    }
+
+    DisposableEffect(lifecycleOwner, requestAuth) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                // Re-lock on every stop, so returning always re-authenticates.
+                Lifecycle.Event.ON_STOP -> unlocked = false
+                // Fires on first show (the observer is synced to the current state
+                // when added) and on every return to the foreground, so the prompt
+                // reliably reappears instead of leaving a dead "Unlock" button.
+                Lifecycle.Event.ON_START -> requestAuth()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     if (unlocked) {
         content()
     } else {
-        LockedScreen(onUnlock = authenticate)
+        LockedScreen(onUnlock = requestAuth)
     }
 }
 
@@ -197,20 +206,5 @@ private fun LockedScreen(onUnlock: () -> Unit) {
         Button(onClick = onUnlock, modifier = Modifier.padding(top = 24.dp)) {
             Text(stringResource(R.string.lock_unlock))
         }
-    }
-}
-
-/** Runs [onStop] each time the lifecycle stops, and cleans up its own observer. */
-@Composable
-private fun DisposableEffectOnStop(
-    lifecycleOwner: androidx.lifecycle.LifecycleOwner,
-    onStop: () -> Unit,
-) {
-    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) onStop()
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 }

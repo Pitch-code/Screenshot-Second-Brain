@@ -8,7 +8,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -40,6 +42,10 @@ class ImmediateIndexer @Inject constructor(
     @Volatile
     private var hasRunThisProcess = false
 
+    /** The running foreground drain, if any. See [ensureDraining]. */
+    @Volatile
+    private var drainJob: Job? = null
+
     /**
      * Runs the immediate tier on first entry, and a cheap catch-up pass on every
      * entry after that.
@@ -68,8 +74,73 @@ class ImmediateIndexer @Inject constructor(
             }
         }
 
-        // Hand off the long tail. Unique work, so calling this repeatedly is free.
+        // Hand off the long tail to the background tiers. Unique work, so calling
+        // this repeatedly is free.
         scheduler.scheduleAll()
+
+        // ...and also keep draining in the foreground while the app is open. The
+        // background tiers are WorkManager jobs, which aggressive OEM battery
+        // managers routinely never run; relying on them alone left large libraries
+        // advancing only a handful of items per app open. This foreground drain
+        // finishes the job whenever the user actually has the app in front of them.
+        ensureDraining(scope)
+    }
+
+    /**
+     * Keeps indexing the pending queue in the foreground until it is empty.
+     *
+     * Idempotent: a drain is already running, this is a no-op, so the repeated calls
+     * from [warmUp] on every resume never stack. Each chunk is taken under [mutex]
+     * and released between chunks, so a user-triggered refresh or retry can still
+     * interleave and two loops can never pull the same rows.
+     *
+     * The loop is cancellable between items (so backgrounding and the ViewModel being
+     * cleared stop it promptly), but each individual index runs non-cancellably, so a
+     * stop can never strand a row mid-recognition in IN_PROGRESS.
+     */
+    fun ensureDraining(scope: CoroutineScope) {
+        val existing = drainJob
+        if (existing != null && existing.isActive) return
+        drainJob = scope.launch {
+            if (repository.currentAccess() == MediaAccess.DENIED) return@launch
+            withContext(Dispatchers.Default) {
+                while (currentCoroutineContext().isActive) {
+                    val more = mutex.withLock { drainChunk(IndexTierPolicy.CATCH_UP_BATCH) }
+                    if (!more) break
+                }
+            }
+        }
+    }
+
+    /**
+     * Indexes up to [limit] pending rows. Returns whether more work may remain — that
+     * is, whether the caller should loop again. False means the queue is empty or
+     * access was lost, both of which mean "stop".
+     */
+    private suspend fun drainChunk(limit: Int): Boolean {
+        val rules = runCatching { repository.currentRules() }.getOrDefault(emptyList())
+        val pending = runCatching { repository.nextPending(limit) }.getOrDefault(emptyList())
+        if (pending.isEmpty()) return false
+
+        for (entity in pending) {
+            if (!currentCoroutineContext().isActive) return false
+
+            if (runCatching { quota.shouldSkipUnrecognised(entity.dateAdded) }.getOrDefault(false)) {
+                runCatching { quota.holdWithoutIndexing(entity.id) }
+                continue
+            }
+
+            val outcome = withContext(NonCancellable) {
+                runCatching { indexer.index(entity, rules) }.getOrNull()
+            }
+            if (outcome == IndexOutcome.AccessLost) {
+                runCatching { quota.enforce() }
+                return false
+            }
+        }
+
+        runCatching { quota.enforce() }
+        return true
     }
 
     /** Explicit user-triggered retry, ignoring the once-per-process guard. */
@@ -77,6 +148,9 @@ class ImmediateIndexer @Inject constructor(
         if (repository.currentAccess() == MediaAccess.DENIED) return@launch
         mutex.withLock { runImmediateTier() }
         scheduler.scheduleAll()
+        // Drain the rest in the foreground too — notably after a premium unlock, when
+        // releaseAll() has just returned a large held-back backlog to the queue.
+        ensureDraining(scope)
     }
 
     /**
