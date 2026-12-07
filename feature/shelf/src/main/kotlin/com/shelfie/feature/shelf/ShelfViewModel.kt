@@ -34,7 +34,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
-import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.sample
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
@@ -44,7 +44,19 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
-private const val PROGRESS_DEBOUNCE_MS = 400L
+/**
+ * Progress is sampled, not debounced, before it reaches the UI.
+ *
+ * The three counts behind a progress update land independently, so feeding them
+ * straight through made the "Reading…" strip flap and jump the layout. Debounce
+ * fixed the flap but introduced a worse bug: while indexing churned the counts faster
+ * than the debounce window, the debounced flow never emitted, so the whole combined
+ * UI state stayed stuck on its initial value — which rendered the Limited Mode banner
+ * and the empty state — for as long as indexing stayed busy. Sampling emits the
+ * latest value at a steady cadence regardless of how fast the counts change, so the
+ * strip is smooth and the state never stalls.
+ */
+private const val PROGRESS_SAMPLE_MS = 400L
 
 @HiltViewModel
 class ShelfViewModel @Inject constructor(
@@ -99,45 +111,90 @@ class ShelfViewModel @Inject constructor(
             initialValue = emptyMap(),
         )
 
+    /**
+     * Media access, resolved eagerly and kept correct.
+     *
+     * Its own flow rather than a value read inside the main combine: when the combine
+     * was stalled (see [PROGRESS_SAMPLE_MS]) the access it carried was stuck at the
+     * initial default of DENIED, which flashed the Limited Mode banner on a
+     * full-access user. The initial value is the real, synchronous access, so it is
+     * correct from the very first frame, and it re-reads whenever [accessRefresh]
+     * bumps on resume.
+     */
+    private val access: StateFlow<MediaAccess> = accessRefresh
+        .map { repository.currentAccess() }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = repository.currentAccess(),
+        )
+
+    /** Progress plus whether it has loaded at least once, so the empty state is not
+     *  shown off the pre-load default of "nothing". */
+    private data class ProgressSnapshot(val progress: IndexProgress, val loaded: Boolean)
+
     @OptIn(FlowPreview::class)
+    private val progressState: StateFlow<ProgressSnapshot> =
+        repository.observeProgress()
+            .sample(PROGRESS_SAMPLE_MS)
+            .map { ProgressSnapshot(it, loaded = true) }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5_000),
+                initialValue = ProgressSnapshot(IndexProgress.Complete, loaded = false),
+            )
+
+    private data class FlagsSnapshot(
+        val dismissed: Boolean,
+        val importing: Boolean,
+        val refreshing: Boolean,
+        val refreshResult: RescanResult?,
+        val pickedCount: Int,
+    )
+
+    private data class DiagnosticsSnapshot(
+        val stateCounts: List<IndexStateCount>,
+        val lastError: String?,
+        val sortOrder: ShelfSortOrder,
+    )
+
     val uiState: StateFlow<ShelfUiState> = combine(
-        // Debounced because the three count flows behind the progress update
-        // independently, so an un-debounced combine briefly reports inconsistent
-        // states — which made the "Reading your screenshots" strip flap on and off
-        // and jump the layout while indexing.
-        repository.observeProgress().debounce(PROGRESS_DEBOUNCE_MS),
-        combine(statusDismissed, isImporting) { dismissed, importing -> dismissed to importing },
+        progressState,
+        access,
         combine(
+            statusDismissed,
+            isImporting,
             isRefreshing,
             refreshResult,
             repository.observePickedCount(),
-        ) { refreshing, result, picked -> Triple(refreshing, result, picked) },
+        ) { dismissed, importing, refreshing, result, picked ->
+            FlagsSnapshot(dismissed, importing, refreshing, result, picked)
+        },
         combine(
             repository.observeStateCounts(),
             repository.observeLastError(),
-            accessRefresh,
             sortOrder,
-        ) { counts, error, _, sort -> Triple(counts, error, sort) },
-    ) { progress, flags, refresh, diagnostics ->
-        val (dismissed, importing) = flags
-        val (stateCounts, lastError, sort) = diagnostics
-        val (refreshing, result, pickedCount) = refresh
+        ) { counts, error, sort -> DiagnosticsSnapshot(counts, error, sort) },
+    ) { progress, mediaAccess, flags, diagnostics ->
         ShelfUiState(
-            progress = progress,
-            sortOrder = sort,
-            statusDismissed = dismissed,
-            isImporting = importing,
-            isRefreshing = refreshing,
-            refreshResult = result,
-            pickedCount = pickedCount,
-            access = repository.currentAccess(),
-            stateCounts = stateCounts,
-            lastError = lastError,
+            progress = progress.progress,
+            progressLoaded = progress.loaded,
+            sortOrder = diagnostics.sortOrder,
+            statusDismissed = flags.dismissed,
+            isImporting = flags.importing,
+            isRefreshing = flags.refreshing,
+            refreshResult = flags.refreshResult,
+            pickedCount = flags.pickedCount,
+            access = mediaAccess,
+            stateCounts = diagnostics.stateCounts,
+            lastError = diagnostics.lastError,
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
-        initialValue = ShelfUiState(),
+        // Seed with the real access so the very first frame never flashes Limited
+        // Mode, and progressLoaded=false so it never flashes the empty state.
+        initialValue = ShelfUiState(access = repository.currentAccess()),
     )
 
     /**
@@ -302,6 +359,10 @@ data class ActionContext(val fullText: String?)
 
 data class ShelfUiState(
     val progress: IndexProgress = IndexProgress.Complete,
+    /** Whether [progress] reflects a real reading rather than the pre-load default.
+     *  The empty and Limited-Mode-empty states key off this so they never flash
+     *  before the first progress emission arrives. */
+    val progressLoaded: Boolean = false,
     val sortOrder: ShelfSortOrder = ShelfSortOrder.Default,
     val statusDismissed: Boolean = false,
     val isImporting: Boolean = false,
@@ -335,6 +396,14 @@ data class ShelfUiState(
 
     val showStatusStrip: Boolean get() = isIndexing && !statusDismissed
 
-    /** True when the shelf is genuinely empty rather than merely still indexing. */
-    val isEmpty: Boolean get() = progress.total == 0 && !isIndexing
+    /**
+     * True when the shelf is genuinely empty rather than merely still indexing or
+     * not yet loaded.
+     *
+     * Gated on [progressLoaded]: before the first progress emission the count reads
+     * as zero, and without this guard the empty state (or the Limited-Mode "pick a
+     * few" state) flashed on every tab switch while the real state was still
+     * arriving.
+     */
+    val isEmpty: Boolean get() = progressLoaded && progress.total == 0 && !isIndexing
 }
