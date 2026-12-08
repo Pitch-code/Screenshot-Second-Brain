@@ -25,9 +25,17 @@ import kotlin.coroutines.resume
 /**
  * On-device text recognition via ML Kit's bundled recognisers.
  *
- * Two bundled models are run over each image: Latin, and Devanagari for Hindi and
- * Marathi screenshots the Latin model returns nothing for. Both ship inside the
- * APK, so recognition still needs no network and no Play Services download.
+ * Two bundled models are available: Latin, and Devanagari for Hindi and Marathi
+ * screenshots the Latin model returns nothing for. Both ship inside the APK, so
+ * recognition still needs no network and no Play Services download.
+ *
+ * **Latin runs on every image; Devanagari runs only when Latin comes back sparse.**
+ * Running both models on every screenshot doubled the cost of the entire backlog,
+ * and Google's own guidance is that two recognisers are a performance cost rather
+ * than something to parallelise. The overwhelming majority of screenshots are Latin
+ * text, where the second model only reconfirms what the first already read. A sparse
+ * Latin result is the signature of a Devanagari-dominant image, so that — and only
+ * that — is where the second pass earns its cost. See [recognizeMerged].
  *
  * Three deliberate constraints:
  *
@@ -162,13 +170,26 @@ class MlKitTextRecognitionEngine @Inject constructor(
     }
 
     /**
-     * One orientation, read by both bundled recognisers and merged.
+     * One orientation, read by Latin and — only when needed — Devanagari, then merged.
      *
-     * Latin is primary; Devanagari is a second pass whose Devanagari-script lines are
-     * appended (see [ScriptMerge.merge]). A hard failure of the Latin pass is surfaced
-     * as-is so the row is retried, but a failure of the Devanagari pass is tolerated —
-     * the Latin text alone is still useful, and failing the whole image because the
-     * secondary pass hiccuped would needlessly lose it.
+     * Latin always runs. Devanagari is a second full OCR pass that doubles the cost
+     * of the image, so it is skipped whenever the Latin pass already returned a
+     * substantial amount of text: such a screenshot is Latin-dominant and the second
+     * model would only reconfirm it. It runs only when Latin came back under
+     * [DEVANAGARI_SKIP_ABOVE_CHARS] characters — the signature of a Hindi/Marathi
+     * screenshot the Latin model cannot read — so Devanagari-dominant images are
+     * still captured in full.
+     *
+     * The one thing this trades away: a little Devanagari text embedded in an
+     * otherwise text-heavy Latin screenshot is no longer picked up. That is a rare
+     * case, the English content is still fully indexed, and it buys roughly half the
+     * recognition time back across the whole library. The threshold is the single
+     * knob if that balance ever needs shifting.
+     *
+     * A hard failure of the Latin pass is surfaced as-is so the row is retried, but a
+     * failure of the Devanagari pass is tolerated — the Latin text alone is still
+     * useful, and failing the whole image because the secondary pass hiccuped would
+     * needlessly lose it.
      */
     private suspend fun recognizeMerged(
         bitmap: Bitmap,
@@ -179,6 +200,9 @@ class MlKitTextRecognitionEngine @Inject constructor(
 
         val latin = await(latinRecognizer, image, imageHeight)
         if (latin !is OcrResult.Success) return latin
+
+        // Latin-dominant: the second model is pure cost here. Skip it.
+        if (latin.text.trim().length >= DEVANAGARI_SKIP_ABOVE_CHARS) return latin
 
         return when (val deva = await(devanagariRecognizer, image, imageHeight)) {
             is OcrResult.Success -> OcrResult.Success(
@@ -270,5 +294,18 @@ class MlKitTextRecognitionEngine @Inject constructor(
          * truly sideways image tends to emit upright.
          */
         const val MIN_UPRIGHT_CHARS = 16
+
+        /**
+         * At or above this many characters from the Latin pass, the screenshot is
+         * treated as Latin-dominant and the Devanagari pass is skipped.
+         *
+         * Chosen low enough that the text-bearing screenshots that make up most of a
+         * library — chats, articles, product pages, search results, maps with place
+         * names and prices — clear it easily and pay for only one model, yet high
+         * enough that a Hindi/Marathi screenshot, where the Latin model returns only a
+         * few stray glyphs, still falls through to Devanagari. The single knob for the
+         * speed-versus-Devanagari-coverage balance.
+         */
+        const val DEVANAGARI_SKIP_ABOVE_CHARS = 40
     }
 }
