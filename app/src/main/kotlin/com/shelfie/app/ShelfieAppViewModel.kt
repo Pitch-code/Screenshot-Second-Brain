@@ -98,6 +98,34 @@ class ShelfieAppViewModel @Inject constructor(
         overrideComplete.value = true
         viewModelScope.launch { preferences.setOnboardingComplete(true) }
     }
+
+    /** In-memory latch so dismissing the walkthrough hides it instantly, without
+     *  waiting for the DataStore write to round-trip. */
+    private val walkthroughDismissed = MutableStateFlow(false)
+
+    /**
+     * Whether to show the one-time feature walkthrough.
+     *
+     * Only once the app is [ShelfieStartState.Ready] — never over onboarding — and
+     * only until it has been seen or dismissed. Initial value false so a returning
+     * user never gets a flash of it before the stored flag resolves.
+     */
+    val showWalkthrough: StateFlow<Boolean> = combine(
+        startState,
+        preferences.walkthroughSeen,
+        walkthroughDismissed,
+    ) { start, seen, dismissed ->
+        start is ShelfieStartState.Ready && !seen && !dismissed
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = false,
+    )
+
+    fun onWalkthroughFinished() {
+        walkthroughDismissed.value = true
+        viewModelScope.launch { preferences.setWalkthroughSeen(true) }
+    }
 }
 
 sealed interface ShelfieStartState {

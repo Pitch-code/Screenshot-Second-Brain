@@ -34,6 +34,17 @@ class ShelfiePreferences @Inject constructor(
         dataStore.data.map { it[KEY_ONBOARDING_COMPLETE] ?: false }
 
     /**
+     * Whether the one-time feature walkthrough has been shown.
+     *
+     * Separate from [onboardingComplete]: onboarding is the permission flow that must
+     * finish before the app is usable, whereas the walkthrough is a dismissible tour
+     * shown once on top of the working app. Keeping them apart means the walkthrough
+     * can be reset or re-run without disturbing the permission state.
+     */
+    val walkthroughSeen: Flow<Boolean> =
+        dataStore.data.map { it[KEY_WALKTHROUGH_SEEN] ?: false }
+
+    /**
      * Entitlement is cached locally so the app works with no network at all.
      *
      * True when the user owns the full version by **either** route: a Play purchase
@@ -129,6 +140,10 @@ class ShelfiePreferences @Inject constructor(
         dataStore.edit { it[KEY_ONBOARDING_COMPLETE] = complete }
     }
 
+    suspend fun setWalkthroughSeen(seen: Boolean) {
+        dataStore.edit { it[KEY_WALKTHROUGH_SEEN] = seen }
+    }
+
     suspend fun setFullVersion(purchased: Boolean) {
         dataStore.edit { it[KEY_FULL_VERSION] = purchased }
     }
@@ -173,6 +188,7 @@ class ShelfiePreferences @Inject constructor(
     private companion object {
         val KEY_WATERMARK = longPreferencesKey("mediastore_watermark_seconds")
         val KEY_ONBOARDING_COMPLETE = booleanPreferencesKey("onboarding_complete")
+        val KEY_WALKTHROUGH_SEEN = booleanPreferencesKey("walkthrough_seen")
         val KEY_FULL_VERSION = booleanPreferencesKey("full_version_purchased")
         val KEY_SUPPORTER_UNLOCKED = booleanPreferencesKey("supporter_unlocked")
         val KEY_LAST_RECONCILE = longPreferencesKey("last_reconcile_seconds")

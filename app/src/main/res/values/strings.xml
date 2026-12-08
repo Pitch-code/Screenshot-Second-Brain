@@ -20,4 +20,16 @@
     <string name="lock_prompt_subtitle">Use your fingerprint, or your phone\'s PIN, pattern or password.</string>
     <string name="lock_locked_title">Shelfie is locked</string>
     <string name="lock_unlock">Unlock</string>
+
+    <!-- One-time feature walkthrough, shown over the working app on first launch. -->
+    <string name="walkthrough_search_title">Search by what\'s inside</string>
+    <string name="walkthrough_search_body">Shelfie reads the text in every screenshot, so you can find any of them just by typing what you remember.</string>
+    <string name="walkthrough_sort_title">Sorted for you</string>
+    <string name="walkthrough_sort_body">New screenshots are filed into folders automatically — payments, products, travel, OTPs and more.</string>
+    <string name="walkthrough_tabs_title">Everything\'s a tap away</string>
+    <string name="walkthrough_tabs_body">Use the tabs below: Find to search and filter, Cleanup to free up space, and Settings for the rest.</string>
+    <string name="walkthrough_skip">Skip</string>
+    <string name="walkthrough_back">Back</string>
+    <string name="walkthrough_next">Next</string>
+    <string name="walkthrough_done">Get started</string>
 </resources>

@@ -16,10 +16,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -46,8 +50,9 @@ fun ShelfieApp(
     viewModel: ShelfieAppViewModel = hiltViewModel(),
 ) {
     val startState by viewModel.startState.collectAsStateWithLifecycle()
+    val showWalkthrough by viewModel.showWalkthrough.collectAsStateWithLifecycle()
 
-    when (val state = startState) {
+    when (startState) {
         ShelfieStartState.Loading -> Unit // Splash screen is still showing.
 
         ShelfieStartState.Onboarding -> OnboardingScreen(
@@ -57,12 +62,19 @@ fun ShelfieApp(
         is ShelfieStartState.Ready -> MainShell(
             navController = navController,
             startOnSearch = startOnSearch,
+            showWalkthrough = showWalkthrough,
+            onWalkthroughFinished = viewModel::onWalkthroughFinished,
         )
     }
 }
 
 @Composable
-private fun MainShell(navController: NavHostController, startOnSearch: Boolean = false) {
+private fun MainShell(
+    navController: NavHostController,
+    startOnSearch: Boolean = false,
+    showWalkthrough: Boolean = false,
+    onWalkthroughFinished: () -> Unit = {},
+) {
     val backStackEntry by navController.currentBackStackEntryAsState()
     val current = ShelfieDestination.fromRoute(backStackEntry?.destination?.route)
 
@@ -96,12 +108,18 @@ private fun MainShell(navController: NavHostController, startOnSearch: Boolean =
     var viewingScreenshotId: Long? by rememberSaveable { mutableStateOf(null) }
     val onScreenshotClick: (Long) -> Unit = { id -> viewingScreenshotId = id }
 
+    // Bounds of the navigation bar/rail, so the walkthrough can spotlight the live
+    // tabs rather than describe them from nowhere.
+    var navBounds: Rect? by remember { mutableStateOf(null) }
+
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useRail = maxWidth >= 600.dp
 
         if (useRail) {
             Row(modifier = Modifier.fillMaxSize()) {
-                NavigationRail {
+                NavigationRail(
+                    modifier = Modifier.onGloballyPositioned { navBounds = it.boundsInRoot() },
+                ) {
                     ShelfieDestination.entries.forEach { destination ->
                         NavigationRailItem(
                             selected = destination == current,
@@ -131,7 +149,9 @@ private fun MainShell(navController: NavHostController, startOnSearch: Boolean =
                 // count, the toolbar icons.
                 contentColor = MaterialTheme.colorScheme.onBackground,
                 bottomBar = {
-                    NavigationBar {
+                    NavigationBar(
+                        modifier = Modifier.onGloballyPositioned { navBounds = it.boundsInRoot() },
+                    ) {
                         ShelfieDestination.entries.forEach { destination ->
                             NavigationBarItem(
                                 selected = destination == current,
@@ -160,6 +180,15 @@ private fun MainShell(navController: NavHostController, startOnSearch: Boolean =
             ScreenshotViewer(
                 screenshotId = id,
                 onDismiss = { viewingScreenshotId = null },
+            )
+        }
+
+        // The one-time tour sits above everything, including the viewer, so it is the
+        // very last child.
+        if (showWalkthrough) {
+            WalkthroughOverlay(
+                navBarBounds = navBounds,
+                onFinish = onWalkthroughFinished,
             )
         }
     }
