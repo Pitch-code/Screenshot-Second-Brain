@@ -130,6 +130,17 @@ jobs:
       - name: Unit tests
         run: ./gradlew test --no-daemon
 
+      # Temporary Phase 2A handoff: Room generates the v5 schema during KSP.
+      # Upload it so the exact compiler-generated identity hash can be committed;
+      # this step is removed from the final PR after the artifact is captured.
+      - name: Upload generated Room v5 schema
+        uses: actions/upload-artifact@v4
+        with:
+          name: room-schema-v5
+          path: core/database/schemas/com.shelfie.core.database.ShelfieDatabase/5.json
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Lint
         # HardcodedText and the accessibility checks are errors, so this gate is
         # what keeps the localisation work from regressing.
