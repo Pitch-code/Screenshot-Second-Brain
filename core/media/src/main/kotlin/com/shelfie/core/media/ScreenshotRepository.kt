@@ -271,7 +271,7 @@ class ScreenshotRepository @Inject constructor(
 
     fun observeProgress(): Flow<IndexProgress> = dao.observeProgressCounts().map { counts ->
         IndexProgress(
-            indexed = counts.indexed,
+            indexed = counts.indexedCount,
             total = counts.total,
             outstanding = counts.outstanding,
             tier = if (counts.outstanding <= 0) IndexTier.IDLE else IndexTier.BACKLOG,

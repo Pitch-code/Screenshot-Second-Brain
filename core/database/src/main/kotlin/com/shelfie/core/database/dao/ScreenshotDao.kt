@@ -456,7 +456,7 @@ interface ScreenshotDao {
         SELECT
             (SELECT COUNT(*) FROM screenshots WHERE is_deleted = 0) AS total,
             (SELECT COUNT(*) FROM screenshots
-             WHERE is_deleted = 0 AND index_state = 'INDEXED') AS indexed,
+             WHERE is_deleted = 0 AND index_state = 'INDEXED') AS indexedCount,
             (SELECT COUNT(*) FROM screenshots
              WHERE is_deleted = 0
                AND (
@@ -916,7 +916,7 @@ const val SQL_ID_CHUNK = 500
 /** Aggregate counts used by the shelf's indexing progress banner. */
 data class IndexProgressCounts(
     val total: Int,
-    val indexed: Int,
+    val indexedCount: Int,
     val outstanding: Int,
 )
 

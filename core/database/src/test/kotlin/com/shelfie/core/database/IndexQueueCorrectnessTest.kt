@@ -212,7 +212,7 @@ class IndexQueueCorrectnessTest {
         val counts = dao.observeProgressCounts().first()
 
         assertThat(counts.total).isEqualTo(7)
-        assertThat(counts.indexed).isEqualTo(1)
+        assertThat(counts.indexedCount).isEqualTo(1)
         assertThat(counts.outstanding).isEqualTo(3)
     }
 
