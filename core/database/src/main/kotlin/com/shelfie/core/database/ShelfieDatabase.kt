@@ -15,16 +15,12 @@ import com.shelfie.core.database.entity.ScreenshotTextEntity
         ScreenshotTextEntity::class,
         FolderEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = true,
-    // Adding nullable columns with defaults is expressible as an auto-migration,
-    // so Room generates the SQL from the exported schemas. Never
-    // fallbackToDestructiveMigration: silently wiping a user's index is worse
-    // than failing loudly.
-    //
-    // v4 adds the folders table, screenshots.folder_id, and indices on
-    // size_bytes and folder_id. All are pure additions, so Room can generate the
-    // whole migration and no existing row is rewritten.
+    // v1-v4 were additive auto-migrations. v5 needs a real migration because
+    // legacy confidence=1.0 rows must be conservatively marked MANUAL rather
+    // than merely receiving the column default. Never use a destructive
+    // fallback: silently wiping a user's index is worse than failing loudly.
     autoMigrations = [
         AutoMigration(from = 1, to = 2),
         AutoMigration(from = 2, to = 3),

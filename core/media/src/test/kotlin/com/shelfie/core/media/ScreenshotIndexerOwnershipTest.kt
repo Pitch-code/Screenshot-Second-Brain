@@ -1,14 +1,20 @@
 package com.shelfie.core.media
 
 import android.graphics.Bitmap
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.room.Room
 import com.google.common.truth.Truth.assertThat
 import com.shelfie.core.classify.ScreenshotClassifier
+import com.shelfie.core.classify.UserRule
 import com.shelfie.core.database.IndexRecoveryBarrier
 import com.shelfie.core.database.ShelfieDatabase
 import com.shelfie.core.database.dao.ScreenshotDao
 import com.shelfie.core.database.entity.ScreenshotEntity
+import com.shelfie.core.datastore.UserRuleStore
+import com.shelfie.core.model.CategorySource
 import com.shelfie.core.model.IndexState
+import com.shelfie.core.model.ScreenshotAction
+import com.shelfie.core.model.ScreenshotCategory
 import com.shelfie.core.model.ScreenshotSource
 import com.shelfie.core.ocr.BitmapDecoder
 import com.shelfie.core.ocr.ImageAnalyzer
@@ -17,6 +23,12 @@ import com.shelfie.core.ocr.OcrResult
 import com.shelfie.core.ocr.TextRecognitionEngine
 import java.io.File
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Before
@@ -41,6 +53,9 @@ class ScreenshotIndexerOwnershipTest {
     private lateinit var database: ShelfieDatabase
     private lateinit var dao: ScreenshotDao
     private lateinit var decoder: BitmapDecoder
+    private lateinit var ruleStore: UserRuleStore
+    private lateinit var ruleStoreScope: CoroutineScope
+    private lateinit var ruleMutationCoordinator: RuleMutationCoordinator
 
     @Before
     fun setUp() {
@@ -50,10 +65,21 @@ class ScreenshotIndexerOwnershipTest {
         ).allowMainThreadQueries().build()
         dao = database.screenshotDao()
         decoder = BitmapDecoder(RuntimeEnvironment.getApplication().contentResolver)
+        ruleStoreScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        ruleStore = UserRuleStore(
+            PreferenceDataStoreFactory.create(
+                scope = ruleStoreScope,
+                produceFile = { File(temporaryFolder.root, "indexer-rules.preferences_pb") },
+            ),
+        )
+        ruleMutationCoordinator = RuleMutationCoordinator()
     }
 
     @After
-    fun tearDown() = database.close()
+    fun tearDown() {
+        ruleStoreScope.cancel()
+        database.close()
+    }
 
     @Test
     fun `successful indexing recycles shared bitmap after every borrower finishes`() = runTest {
@@ -68,6 +94,87 @@ class ScreenshotIndexerOwnershipTest {
         assertThat(recognizer.bitmap!!.isRecycled).isTrue()
         assertThat(dao.byIds(listOf(entity.id)).single().indexState)
             .isEqualTo(IndexState.INDEXED)
+    }
+
+    @Test
+    fun `manual row is reindexed with its forced category and refreshed values`() = runTest {
+        val recognizer = RecordingRecognizer(
+            text = "Payment successful ₹5,000 debited via UPI",
+        )
+        val indexer = indexer(recognizer)
+        val entity = insertFixture(
+            category = ScreenshotCategory.PRODUCTS,
+            categorySource = CategorySource.MANUAL,
+        )
+
+        val outcome = indexer.index(entity)
+
+        assertThat(outcome).isEqualTo(IndexOutcome.Indexed)
+        val saved = dao.byIds(listOf(entity.id)).single()
+        assertThat(saved.category).isEqualTo(ScreenshotCategory.PRODUCTS)
+        assertThat(saved.categorySource).isEqualTo(CategorySource.MANUAL)
+        assertThat(saved.categoryConfidence).isEqualTo(1f)
+        assertThat(saved.primaryValue).isEqualTo("5,000")
+        assertThat(saved.primaryAction).isEqualTo(ScreenshotAction.SHARE)
+        assertThat(saved.classifierVersion).isEqualTo(ScreenshotClassifier.VERSION)
+    }
+
+    @Test
+    fun `visual fallback records automatic visual provenance`() = runTest {
+        val indexer = indexer(
+            recognizer = RecordingRecognizer(text = ""),
+            imageLabelEngine = CatLabelEngine,
+        )
+        val entity = insertFixture()
+
+        val outcome = indexer.index(entity)
+
+        assertThat(outcome).isEqualTo(IndexOutcome.Indexed)
+        val saved = dao.byIds(listOf(entity.id)).single()
+        assertThat(saved.category).isEqualTo(ScreenshotCategory.PETS_ANIMALS)
+        assertThat(saved.categorySource).isEqualTo(CategorySource.AUTOMATIC_VISUAL)
+        assertThat(saved.categoryConfidence).isEqualTo(0.5f)
+        assertThat(saved.categoryScore).isEqualTo(0f)
+        assertThat(saved.categoryMargin).isEqualTo(0f)
+    }
+
+    @Test
+    fun `stale batch rule is revalidated before ownership commits`() = runTest {
+        val stored = checkNotNull(
+            ruleStore.add("Zerodha", ScreenshotCategory.DOCUMENTS),
+        )
+        val staleSnapshot = listOf(
+            UserRule(
+                id = stored.id,
+                keyword = stored.keyword,
+                category = stored.category,
+                enabled = stored.enabled,
+            ),
+        )
+        val entity = insertFixture()
+        val recognizer = PausingRecognizer(text = "Zerodha")
+        val indexing = async {
+            indexer(recognizer).index(
+                entity = entity,
+                rules = staleSnapshot,
+            )
+        }
+
+        // Let OCR start with the old batch snapshot, then remove the rule while
+        // that item is in flight. The final classify-and-commit must observe the
+        // mutation made under the same process-wide lock.
+        recognizer.awaitStarted()
+        ruleMutationCoordinator.withRuleLock {
+            dao.clearRuleAndRequeue(stored.id)
+            ruleStore.remove(stored.id)
+        }
+        recognizer.resume()
+
+        assertThat(indexing.await()).isEqualTo(IndexOutcome.Indexed)
+        val saved = dao.byIds(listOf(entity.id)).single()
+        assertThat(saved.category).isEqualTo(ScreenshotCategory.NOT_SORTED)
+        assertThat(saved.categorySource).isEqualTo(CategorySource.UNSORTED)
+        assertThat(saved.matchedRuleId).isNull()
     }
 
     @Test
@@ -90,17 +197,25 @@ class ScreenshotIndexerOwnershipTest {
             .isEqualTo(IndexState.PENDING)
     }
 
-    private fun indexer(recognizer: TextRecognitionEngine) = ScreenshotIndexer(
+    private fun indexer(
+        recognizer: TextRecognitionEngine,
+        imageLabelEngine: ImageLabelEngine = EmptyLabelEngine,
+    ) = ScreenshotIndexer(
         dao = dao,
         bitmapDecoder = decoder,
         recognitionEngine = recognizer,
         classifier = ScreenshotClassifier(),
         imageAnalyzer = ImageAnalyzer(),
-        imageLabelEngine = EmptyLabelEngine,
+        imageLabelEngine = imageLabelEngine,
         recoveryBarrier = IndexRecoveryBarrier(dao),
+        ruleStore = ruleStore,
+        ruleMutationCoordinator = ruleMutationCoordinator,
     )
 
-    private suspend fun insertFixture(): ScreenshotEntity {
+    private suspend fun insertFixture(
+        category: ScreenshotCategory = ScreenshotCategory.NOT_SORTED,
+        categorySource: CategorySource = CategorySource.UNSORTED,
+    ): ScreenshotEntity {
         val file = File(temporaryFolder.root, "fixture.png")
         val bitmap = Bitmap.createBitmap(120, 240, Bitmap.Config.ARGB_8888)
         try {
@@ -121,6 +236,9 @@ class ScreenshotIndexerOwnershipTest {
             sizeBytes = file.length(),
             width = 120,
             height = 240,
+            category = category,
+            categoryConfidence = if (categorySource == CategorySource.MANUAL) 1f else 0f,
+            categorySource = categorySource,
             source = ScreenshotSource.PICKER,
             localThumbnailPath = file.absolutePath,
         )
@@ -128,8 +246,28 @@ class ScreenshotIndexerOwnershipTest {
         return entity.copy(id = id)
     }
 
+    private class PausingRecognizer(
+        private val text: String,
+    ) : TextRecognitionEngine {
+        private val started = CompletableDeferred<Unit>()
+        private val resume = CompletableDeferred<Unit>()
+
+        suspend fun awaitStarted() = started.await()
+
+        fun resume() {
+            resume.complete(Unit)
+        }
+
+        override suspend fun recognize(bitmap: Bitmap): OcrResult {
+            started.complete(Unit)
+            resume.await()
+            return OcrResult.Success(text = text, blockCount = 1)
+        }
+    }
+
     private class RecordingRecognizer(
         private val cancel: Boolean = false,
+        private val text: String = "This fixture has enough Latin text for classification",
     ) : TextRecognitionEngine {
         var bitmap: Bitmap? = null
 
@@ -137,10 +275,14 @@ class ScreenshotIndexerOwnershipTest {
             this.bitmap = bitmap
             if (cancel) throw CancellationException("test cancellation")
             return OcrResult.Success(
-                text = "This fixture has enough Latin text for classification",
+                text = text,
                 blockCount = 1,
             )
         }
+    }
+
+    private object CatLabelEngine : ImageLabelEngine {
+        override suspend fun label(bitmap: Bitmap): List<String> = listOf("cat")
     }
 
     private object EmptyLabelEngine : ImageLabelEngine {

@@ -1,5 +1,6 @@
 package com.shelfie.core.classify
 
+import com.shelfie.core.model.CategorySource
 import com.shelfie.core.model.ScreenshotAction
 import com.shelfie.core.model.ScreenshotCategory
 
@@ -8,6 +9,14 @@ data class Classification(
     val category: ScreenshotCategory,
     /** 0.0..1.0. Low confidence still files the screenshot, just less loudly. */
     val confidence: Double,
+    /** The decision path that owns [category]. */
+    val source: CategorySource,
+    /** Raw winning score before the saturating confidence curve is applied. */
+    val rawScore: Double,
+    /** Raw score of the next-best category. */
+    val runnerUpScore: Double,
+    /** [rawScore] minus [runnerUpScore]. */
+    val scoreMargin: Double,
     /**
      * The one value worth showing on the shelf tile. Null means the tile falls
      * back to the first line of recognised text.
@@ -16,16 +25,24 @@ data class Classification(
     /** The action offered directly on the tile. */
     val primaryAction: ScreenshotAction?,
     val entities: ExtractedEntities,
-    /** Set when a [UserRule] decided this, so the UI can say so. */
-    val matchedRuleId: Long? = null,
+    /** Set when a [UserRule] decided this, so its rows can be requeued on removal. */
+    val matchedRuleId: Long?,
+    /** Revision of [ScreenshotClassifier] that produced this result. */
+    val classifierVersion: Int,
 ) {
     companion object {
         val Unsorted = Classification(
             category = ScreenshotCategory.NOT_SORTED,
             confidence = 0.0,
+            source = CategorySource.UNSORTED,
+            rawScore = 0.0,
+            runnerUpScore = 0.0,
+            scoreMargin = 0.0,
             primaryValue = null,
             primaryAction = null,
             entities = ExtractedEntities.Empty,
+            matchedRuleId = null,
+            classifierVersion = ScreenshotClassifier.VERSION,
         )
     }
 }

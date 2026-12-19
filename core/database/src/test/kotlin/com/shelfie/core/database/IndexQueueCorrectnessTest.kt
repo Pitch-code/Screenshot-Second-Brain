@@ -7,6 +7,7 @@ import com.shelfie.core.database.dao.MAX_INDEX_ATTEMPTS
 import com.shelfie.core.database.dao.ScreenshotDao
 import com.shelfie.core.database.entity.ScreenshotEntity
 import com.shelfie.core.database.entity.ScreenshotTextEntity
+import com.shelfie.core.model.CategorySource
 import com.shelfie.core.model.IndexState
 import com.shelfie.core.model.ScreenshotAction
 import com.shelfie.core.model.ScreenshotCategory
@@ -127,6 +128,7 @@ class IndexQueueCorrectnessTest {
             indexState = IndexState.SKIPPED,
             category = ScreenshotCategory.PRODUCTS,
             categoryConfidence = 1f,
+            categorySource = CategorySource.MANUAL,
             primaryValue = "stale",
             perceptualHash = "old-hash",
             blurScore = 12f,
@@ -140,20 +142,21 @@ class IndexQueueCorrectnessTest {
         val id = dao.insertDiscovered(original)
         dao.putText(ScreenshotTextEntity(screenshotId = id, text = "stale OCR"))
 
-        val refreshedId = dao.reactivatePicker(
-            original.copy(
-                uri = "/new/local.jpg",
-                displayName = "New.jpg",
-                dateAdded = 1_800_000_000L,
-                sizeBytes = 200,
-                width = 200,
-                height = 400,
-                localThumbnailPath = "/new/local.jpg",
+        val refreshed = checkNotNull(
+            dao.reactivatePicker(
+                original.copy(
+                    uri = "/new/local.jpg",
+                    displayName = "New.jpg",
+                    dateAdded = 1_800_000_000L,
+                    sizeBytes = 200,
+                    width = 200,
+                    height = 400,
+                    localThumbnailPath = "/new/local.jpg",
+                ),
             ),
         )
 
-        assertThat(refreshedId).isEqualTo(id)
-        val refreshed = row(id)
+        assertThat(refreshed.id).isEqualTo(id)
         assertThat(refreshed.indexState).isEqualTo(IndexState.PENDING)
         assertThat(refreshed.attemptCount).isEqualTo(0)
         assertThat(refreshed.isDeleted).isFalse()
@@ -163,6 +166,9 @@ class IndexQueueCorrectnessTest {
         assertThat(refreshed.blurScore).isNull()
         assertThat(refreshed.indexedAt).isNull()
         assertThat(refreshed.category).isEqualTo(ScreenshotCategory.PRODUCTS)
+        assertThat(refreshed.categorySource).isEqualTo(CategorySource.MANUAL)
+        assertThat(refreshed.categoryConfidence).isEqualTo(1f)
+        assertThat(refreshed.matchedRuleId).isNull()
         assertThat(refreshed.uri).isEqualTo("/new/local.jpg")
         assertThat(dao.textFor(id)).isNull()
         assertThat(dao.claimForIndexing(id)).isEqualTo(1)
@@ -178,6 +184,11 @@ class IndexQueueCorrectnessTest {
             text = "₹250 paid",
             category = ScreenshotCategory.PAYMENTS,
             confidence = 0.85f,
+            categorySource = CategorySource.AUTOMATIC_TEXT,
+            categoryScore = 7f,
+            categoryMargin = 4f,
+            matchedRuleId = null,
+            classifierVersion = 1,
             primaryValue = "₹250",
             primaryAction = ScreenshotAction.COPY_TEXT,
             perceptualHash = "0123456789abcdef",
@@ -190,6 +201,10 @@ class IndexQueueCorrectnessTest {
         assertThat(saved.indexState).isEqualTo(IndexState.INDEXED)
         assertThat(saved.category).isEqualTo(ScreenshotCategory.PAYMENTS)
         assertThat(saved.categoryConfidence).isEqualTo(0.85f)
+        assertThat(saved.categorySource).isEqualTo(CategorySource.AUTOMATIC_TEXT)
+        assertThat(saved.categoryScore).isEqualTo(7f)
+        assertThat(saved.categoryMargin).isEqualTo(4f)
+        assertThat(saved.classifierVersion).isEqualTo(1)
         assertThat(saved.primaryValue).isEqualTo("₹250")
         assertThat(saved.primaryAction).isEqualTo(ScreenshotAction.COPY_TEXT)
         assertThat(saved.perceptualHash).isEqualTo("0123456789abcdef")
@@ -204,6 +219,11 @@ class IndexQueueCorrectnessTest {
             text = "₹250 paid again",
             category = ScreenshotCategory.PAYMENTS,
             confidence = 0.9f,
+            categorySource = CategorySource.AUTOMATIC_TEXT,
+            categoryScore = 8f,
+            categoryMargin = 5f,
+            matchedRuleId = null,
+            classifierVersion = 1,
             primaryValue = "₹250",
             primaryAction = ScreenshotAction.COPY_TEXT,
             perceptualHash = null,

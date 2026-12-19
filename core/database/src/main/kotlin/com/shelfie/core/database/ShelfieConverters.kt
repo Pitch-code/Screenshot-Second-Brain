@@ -1,6 +1,7 @@
 package com.shelfie.core.database
 
 import androidx.room.TypeConverter
+import com.shelfie.core.model.CategorySource
 import com.shelfie.core.model.IndexState
 import com.shelfie.core.model.ScreenshotAction
 import com.shelfie.core.model.ScreenshotCategory
@@ -29,6 +30,15 @@ class ShelfieConverters {
     fun toCategory(value: String): ScreenshotCategory =
         runCatching { ScreenshotCategory.valueOf(value) }
             .getOrDefault(ScreenshotCategory.NOT_SORTED)
+
+    @TypeConverter
+    fun fromCategorySource(value: CategorySource): String = value.name
+
+    @TypeConverter
+    fun toCategorySource(value: String): CategorySource =
+        // Unknown ownership is treated as manual so an older app can never
+        // overwrite a category written by a newer provenance source.
+        runCatching { CategorySource.valueOf(value) }.getOrDefault(CategorySource.MANUAL)
 
     @TypeConverter
     fun fromSource(value: ScreenshotSource): String = value.name

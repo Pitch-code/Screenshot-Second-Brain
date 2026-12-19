@@ -77,7 +77,9 @@ class IndexCoordinator @Inject constructor(
         var accessLost = false
 
         val rules = try {
-            // Rules are immutable for this batch and need only one DataStore read.
+            // One snapshot avoids a DataStore read for every ordinary result. A
+            // tentative USER_RULE match is revalidated by ScreenshotIndexer under
+            // RuleMutationCoordinator immediately before it commits ownership.
             repository.currentRules()
         } catch (error: CancellationException) {
             throw error

@@ -1,6 +1,7 @@
 package com.shelfie.core.classify
 
 import com.google.common.truth.Truth.assertThat
+import com.shelfie.core.model.CategorySource
 import com.shelfie.core.model.ScreenshotAction
 import com.shelfie.core.model.ScreenshotCategory
 import org.junit.Test
@@ -29,6 +30,10 @@ class ScreenshotClassifierTest {
         )
 
         assertThat(result.category).isEqualTo(ScreenshotCategory.PAYMENTS)
+        assertThat(result.source).isEqualTo(CategorySource.AUTOMATIC_TEXT)
+        assertThat(result.rawScore).isGreaterThan(0.0)
+        assertThat(result.scoreMargin).isEqualTo(result.rawScore - result.runnerUpScore)
+        assertThat(result.classifierVersion).isEqualTo(ScreenshotClassifier.VERSION)
         assertThat(result.primaryValue).isEqualTo("1,240.50")
         assertThat(result.confidence).isGreaterThan(0.6)
     }
@@ -266,6 +271,7 @@ class ScreenshotClassifierTest {
         )
 
         assertThat(result.category).isEqualTo(ScreenshotCategory.DOCUMENTS)
+        assertThat(result.source).isEqualTo(CategorySource.USER_RULE)
         assertThat(result.matchedRuleId).isEqualTo(7)
         assertThat(result.confidence).isEqualTo(1.0)
     }
@@ -300,12 +306,30 @@ class ScreenshotClassifierTest {
         assertThat(result.matchedRuleId).isEqualTo(3)
     }
 
+    @Test
+    fun `manual classification keeps the forced category while extracting its value and action`() {
+        val result = classifier.classifyAsManual(
+            text = "Payment successful ₹5,000 debited via UPI",
+            category = ScreenshotCategory.PRODUCTS,
+        )
+
+        assertThat(result.category).isEqualTo(ScreenshotCategory.PRODUCTS)
+        assertThat(result.source).isEqualTo(CategorySource.MANUAL)
+        assertThat(result.confidence).isEqualTo(1.0)
+        assertThat(result.primaryValue).isEqualTo("5,000")
+        assertThat(result.primaryAction).isEqualTo(ScreenshotAction.SHARE)
+        assertThat(result.matchedRuleId).isNull()
+        assertThat(result.classifierVersion).isEqualTo(ScreenshotClassifier.VERSION)
+    }
+
     // ------------------------------------------------------------ fallback
 
     @Test
     fun `falls back to payments when only an amount is present`() {
         val result = classifier.classify("₹250")
         assertThat(result.category).isEqualTo(ScreenshotCategory.PAYMENTS)
+        assertThat(result.source).isEqualTo(CategorySource.AUTOMATIC_ENTITY)
+        assertThat(result.rawScore).isEqualTo(0.0)
         assertThat(result.confidence).isLessThan(0.5)
     }
 
@@ -314,6 +338,7 @@ class ScreenshotClassifierTest {
         val result = classifier.classify("asdf qwer zxcv")
 
         assertThat(result.category).isEqualTo(ScreenshotCategory.NOT_SORTED)
+        assertThat(result.source).isEqualTo(CategorySource.UNSORTED)
         assertThat(result.primaryAction).isEqualTo(ScreenshotAction.COPY_TEXT)
     }
 

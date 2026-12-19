@@ -2,18 +2,22 @@ package com.shelfie.core.media
 
 import android.graphics.Bitmap
 import androidx.core.net.toUri
+import com.shelfie.core.classify.Classification
 import com.shelfie.core.classify.ScreenshotClassifier
 import com.shelfie.core.classify.UserRule
 import com.shelfie.core.classify.VisualCategories
 import com.shelfie.core.database.IndexRecoveryBarrier
 import com.shelfie.core.database.dao.ScreenshotDao
 import com.shelfie.core.database.entity.ScreenshotEntity
+import com.shelfie.core.datastore.StoredRule
+import com.shelfie.core.datastore.UserRuleStore
+import com.shelfie.core.model.CategorySource
 import com.shelfie.core.model.IndexState
-import com.shelfie.core.model.ScreenshotCategory
 import com.shelfie.core.model.ScreenshotSource
 import com.shelfie.core.ocr.BitmapDecoder
 import com.shelfie.core.ocr.ImageAnalyzer
 import com.shelfie.core.ocr.ImageLabelEngine
+import com.shelfie.core.ocr.ImageQualityResult
 import com.shelfie.core.ocr.OcrFailure
 import com.shelfie.core.ocr.OcrResult
 import com.shelfie.core.ocr.TextRecognitionEngine
@@ -42,6 +46,8 @@ class ScreenshotIndexer @Inject constructor(
     private val imageAnalyzer: ImageAnalyzer,
     private val imageLabelEngine: ImageLabelEngine,
     private val recoveryBarrier: IndexRecoveryBarrier,
+    private val ruleStore: UserRuleStore,
+    private val ruleMutationCoordinator: RuleMutationCoordinator,
 ) {
 
     /**
@@ -99,25 +105,13 @@ class ScreenshotIndexer @Inject constructor(
                     }
                 ) {
                     is OcrResult.Success -> {
-                        var classification = traceIndexStage(IndexTraceStage.CLASSIFY) {
-                            classifier.classify(result.text, rules)
-                        }
-
-                        // Only text-light screenshots that text classification could
-                        // not place pay for the visual fallback model.
-                        if (classification.category == ScreenshotCategory.NOT_SORTED &&
-                            result.text.trim().length < VISUAL_FALLBACK_MAX_CHARS
-                        ) {
-                            val visual = traceIndexStage(IndexTraceStage.VISUAL_LABEL) {
-                                VisualCategories.categoryFor(imageLabelEngine.label(decodedBitmap))
+                        val initialClassification = traceIndexStage(IndexTraceStage.CLASSIFY) {
+                            if (entity.categorySource == CategorySource.MANUAL) {
+                                classifier.classifyAsManual(result.text, entity.category)
+                            } else {
+                                classifier.classify(result.text, rules)
                             }
-                            if (visual != null) {
-                                classification = classification.copy(
-                                    category = visual,
-                                    confidence = 0.5,
-                                )
-                            }
-                        }
+                        }.withVisualFallbackIfNeeded(result.text, decodedBitmap)
 
                         // Duplicate and blur signals are best-effort metadata. The
                         // analyzer owns only its small scaled copy, not decodedBitmap.
@@ -125,17 +119,37 @@ class ScreenshotIndexer @Inject constructor(
                             imageAnalyzer.analyze(decodedBitmap)
                         }
 
-                        traceIndexStage(IndexTraceStage.DB_WRITE) {
-                            dao.saveIndexResult(
-                                screenshotId = entity.id,
+                        if (initialClassification.source == CategorySource.USER_RULE) {
+                            // The batch snapshot is only an optimisation. A rule may
+                            // have been removed or repointed while OCR was running, so
+                            // a tentative USER_RULE decision must re-read DataStore and
+                            // commit while mutations are excluded by the same lock.
+                            ruleMutationCoordinator.withRuleLock {
+                                val latestRules = ruleStore.current().map(::toUserRule)
+                                val latestClassification = traceIndexStage(
+                                    IndexTraceStage.CLASSIFY,
+                                ) {
+                                    classifier.classify(result.text, latestRules)
+                                }.withVisualFallbackIfNeeded(result.text, decodedBitmap)
+
+                                persistIndexResult(
+                                    entity = entity,
+                                    text = result.text,
+                                    classification = latestClassification,
+                                    quality = quality,
+                                    nowSeconds = nowSeconds,
+                                )
+                            }
+                        } else {
+                            // Automatic, visual, unsorted, and manual decisions do not
+                            // depend on durable rule ownership, so they avoid another
+                            // DataStore read and commit without taking the rule lock.
+                            persistIndexResult(
+                                entity = entity,
                                 text = result.text,
-                                category = classification.category,
-                                confidence = classification.confidence.toFloat(),
-                                primaryValue = classification.primaryValue,
-                                primaryAction = classification.primaryAction,
-                                perceptualHash = quality?.perceptualHash,
-                                blurScore = quality?.blurVariance?.toFloat(),
-                                indexedAt = nowSeconds,
+                                classification = initialClassification,
+                                quality = quality,
+                                nowSeconds = nowSeconds,
                             )
                         }
 
@@ -180,6 +194,67 @@ class ScreenshotIndexer @Inject constructor(
             bitmap?.takeIf { !it.isRecycled }?.recycle()
         }
     }
+
+    /**
+     * Applies visual fallback only to genuinely unowned, text-light results.
+     * A manually chosen NOT_SORTED row remains MANUAL and is never replaced.
+     */
+    private suspend fun Classification.withVisualFallbackIfNeeded(
+        text: String,
+        bitmap: Bitmap,
+    ): Classification {
+        if (source != CategorySource.UNSORTED ||
+            text.trim().length >= VISUAL_FALLBACK_MAX_CHARS
+        ) {
+            return this
+        }
+
+        val visual = traceIndexStage(IndexTraceStage.VISUAL_LABEL) {
+            VisualCategories.categoryFor(imageLabelEngine.label(bitmap))
+        } ?: return this
+
+        return copy(
+            category = visual,
+            confidence = 0.5,
+            source = CategorySource.AUTOMATIC_VISUAL,
+            rawScore = 0.0,
+            runnerUpScore = 0.0,
+            scoreMargin = 0.0,
+            matchedRuleId = null,
+        )
+    }
+
+    private suspend fun persistIndexResult(
+        entity: ScreenshotEntity,
+        text: String,
+        classification: Classification,
+        quality: ImageQualityResult?,
+        nowSeconds: Long,
+    ) = traceIndexStage(IndexTraceStage.DB_WRITE) {
+        dao.saveIndexResult(
+            screenshotId = entity.id,
+            text = text,
+            category = classification.category,
+            confidence = classification.confidence.toFloat(),
+            categorySource = classification.source,
+            categoryScore = classification.rawScore.toFloat(),
+            categoryMargin = classification.scoreMargin.toFloat(),
+            matchedRuleId = classification.matchedRuleId,
+            classifierVersion = classification.classifierVersion,
+            primaryValue = classification.primaryValue,
+            primaryAction = classification.primaryAction,
+            perceptualHash = quality?.perceptualHash,
+            blurScore = quality?.blurVariance?.toFloat(),
+            indexedAt = nowSeconds,
+        )
+    }
+
+    private fun toUserRule(rule: StoredRule) = UserRule(
+        id = rule.id,
+        keyword = rule.keyword,
+        category = rule.category,
+        enabled = rule.enabled,
+    )
 
     private suspend fun persistFailure(
         entity: ScreenshotEntity,

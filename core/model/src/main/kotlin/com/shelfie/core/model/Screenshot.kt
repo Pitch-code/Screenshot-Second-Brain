@@ -18,6 +18,16 @@ data class Screenshot(
     val height: Int,
     val indexState: IndexState,
     val category: ScreenshotCategory,
+    /** Who owns [category], so automatic re-indexing cannot overwrite a user choice. */
+    val categorySource: CategorySource = CategorySource.UNSORTED,
+    /** The persisted user rule that owns [category], only for [CategorySource.USER_RULE]. */
+    val matchedRuleId: Long? = null,
+    /** Classifier revision that produced the current automatic evidence. */
+    val classifierVersion: Int = 0,
+    /** Raw winning score from the weighted classifier, before confidence scaling. */
+    val categoryScore: Float = 0f,
+    /** Difference between the winning and runner-up weighted scores. */
+    val categoryMargin: Float = 0f,
     /**
      * The single most useful value pulled out of the image — an amount, an OTP,
      * a booking reference. This is what the shelf tile shows instead of a
