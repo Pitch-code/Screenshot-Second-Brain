@@ -57,7 +57,7 @@ class FolderDeleteCountTest {
         folderId: Long? = null,
         isDeleted: Boolean = false,
     ) {
-        dao.upsert(
+        dao.insertDiscovered(
             ScreenshotEntity(
                 mediaStoreId = mediaStoreId,
                 uri = "content://media/external/images/media/$mediaStoreId",

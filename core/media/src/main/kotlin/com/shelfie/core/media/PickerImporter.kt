@@ -8,6 +8,7 @@ import com.shelfie.core.database.entity.ScreenshotEntity
 import com.shelfie.core.model.ScreenshotSource
 import com.shelfie.core.ocr.BitmapDecoder
 import com.shelfie.core.ocr.ThumbnailStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
@@ -31,52 +32,57 @@ class PickerImporter @Inject constructor(
     private val contentResolver: ContentResolver,
     private val thumbnailStore: ThumbnailStore,
     private val bitmapDecoder: BitmapDecoder,
-    private val indexer: ScreenshotIndexer,
-    private val repository: ScreenshotRepository,
+    private val coordinator: IndexCoordinator,
 ) {
 
     /**
      * Imports and indexes [uris]. Returns how many were successfully added.
      *
-     * Deliberately sequential: the OCR engine already serialises internally, and
-     * importing one at a time keeps peak memory flat regardless of how many
-     * images the user selected.
+     * Copies are created sequentially and only their small database entities are
+     * retained. The coordinator then indexes the batch sequentially under the same
+     * lock and with one user-rule read.
      */
     suspend fun import(uris: List<Uri>): Int = withContext(Dispatchers.IO) {
         if (uris.isEmpty()) return@withContext 0
 
-        val rules = runCatching { repository.currentRules() }.getOrDefault(emptyList())
         var imported = 0
+        coordinator.prepareAndIndexCandidates(prepare = {
+            val candidates = mutableListOf<ScreenshotEntity>()
 
-        for (uri in uris) {
-            val entity = buildEntity(uri) ?: continue
+            // Copying and row reactivation deliberately happen inside the same
+            // coordinator lock as OCR. An older owner must finish before these
+            // bytes are replaced, and the refreshed row is indexed before another
+            // consumer can claim it.
+            for (uri in uris) {
+                val entity = buildEntity(uri) ?: continue
 
-            val rowId = runCatching { dao.upsert(entity) }.getOrNull() ?: continue
+                val rowId = try {
+                    dao.insertDiscovered(entity)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: Throwable) {
+                    continue
+                }
 
-            /*
-             * A non-positive return means the upsert updated an existing row rather
-             * than inserting one, so it carries no id — the row is keyed on the
-             * derived media store id, which is stable per URI.
-             *
-             * Looked up rather than skipped. Skipping is what this did before, which
-             * made re-picking a screenshot a silent no-op: the row was updated, the
-             * local copy was rewritten, and then nothing was indexed and the import
-             * was not counted, so the user was told fewer images had been added than
-             * they chose. Re-picking is also the only route someone has to re-read a
-             * screenshot whose earlier import failed.
-             */
-            val id = if (rowId > 0) {
-                rowId
-            } else {
-                runCatching { dao.idsForMediaStoreIds(listOf(entity.mediaStoreId)) }
-                    .getOrNull()
-                    ?.firstOrNull()
-                    ?: continue
+                val id = if (rowId > 0L) {
+                    rowId
+                } else {
+                    // Re-picking is an explicit request to use these bytes again.
+                    // Reactivation restores visibility/retries and clears stale FTS.
+                    try {
+                        dao.reactivatePicker(entity) ?: continue
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (_: Throwable) {
+                        continue
+                    }
+                }
+
+                candidates += entity.copy(id = id)
+                imported++
             }
-
-            runCatching { indexer.index(entity.copy(id = id), rules) }
-            imported++
-        }
+            candidates
+        })
         imported
     }
 

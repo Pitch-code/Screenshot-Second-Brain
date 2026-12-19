@@ -236,7 +236,7 @@ class ShelfViewModel @Inject constructor(
             .cachedIn(viewModelScope)
 
     init {
-        // Tier 1 warm-up. Idempotent, so it no-ops after the first run.
+        // Seed the foreground fast path now; later resumes run a bounded catch-up.
         viewModelScope.launch {
             immediateIndexer.warmUp(viewModelScope).join()
         }

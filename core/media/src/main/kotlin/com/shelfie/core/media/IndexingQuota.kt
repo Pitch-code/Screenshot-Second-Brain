@@ -100,8 +100,8 @@ class IndexingQuota @Inject constructor(
     }
 
     /**
-     * Releases every held row back to PENDING so the background tiers pick them
-     * up. Called immediately after a successful purchase.
+     * Releases every held row back to PENDING so the coordinator can pick it up.
+     * Called immediately after a successful purchase.
      */
     suspend fun releaseAll(): Int = dao.releaseQuotaHolds()
 

@@ -5,6 +5,7 @@ import androidx.paging.PagingConfig
 import androidx.paging.PagingData
 import androidx.paging.map
 import com.shelfie.core.classify.UserRule
+import com.shelfie.core.database.IndexRecoveryBarrier
 import com.shelfie.core.database.dao.CategoryCount
 import com.shelfie.core.database.dao.FolderCount
 import com.shelfie.core.database.dao.IndexStateCount
@@ -50,6 +51,7 @@ class ScreenshotRepository @Inject constructor(
     private val preferences: ShelfiePreferences,
     private val ruleStore: UserRuleStore,
     private val accessChecker: MediaAccessChecker,
+    private val recoveryBarrier: IndexRecoveryBarrier,
 ) {
 
     // ------------------------------------------------------------------ paging
@@ -294,12 +296,6 @@ class ScreenshotRepository @Inject constructor(
 
     fun observeLastError(): Flow<String?> = dao.observeLastError()
 
-    /**
-     * Returns rows abandoned mid-index to the queue. Called on every start, so a
-     * crash or hang cannot orphan a screenshot permanently.
-     */
-    suspend fun requeueStaleWork(): Int = dao.requeueStaleInProgress()
-
     /** Requeues failed and skipped rows, e.g. after a fix or a permission change. */
     suspend fun requeueFailed(): Int = dao.requeueFailed()
 
@@ -360,8 +356,8 @@ class ScreenshotRepository @Inject constructor(
      * Discovers screenshots newer than the stored watermark and inserts them as
      * PENDING. Returns how many new rows were added.
      *
-     * Idempotent: re-running discovers nothing new, because `upsert` is keyed on
-     * the unique media store id.
+     * Idempotent: re-running reports no additions because insertion ignores the
+     * unique MediaStore ids already present.
      */
     suspend fun discoverNew(limit: Int = 0): Int {
         if (!accessChecker.canReadAnyMedia()) return 0
@@ -370,13 +366,13 @@ class ScreenshotRepository @Inject constructor(
         val found = mediaStore.queryScreenshotsSince(watermark, limit, chosenFolders())
         if (found.isEmpty()) return 0
 
-        dao.upsertAll(found.map { it.toPendingEntity() })
+        val inserted = insertDiscovered(found)
 
-        // Advance only after a successful write, so a crash mid-insert causes a
-        // harmless re-scan rather than permanently skipped screenshots.
+        // Advance after a successful write attempt, including an all-duplicate scan:
+        // seeing the rows proves the watermark may safely move past them.
         found.maxOfOrNull { it.dateAdded }?.let { preferences.advanceWatermark(it) }
 
-        return found.size
+        return inserted
     }
 
     /**
@@ -401,9 +397,9 @@ class ScreenshotRepository @Inject constructor(
         )
         if (found.isEmpty()) return 0
 
-        dao.upsertAll(found.map { it.toPendingEntity() })
+        val inserted = insertDiscovered(found)
         found.maxOfOrNull { it.dateAdded }?.let { preferences.advanceWatermark(it) }
-        return found.size
+        return inserted
     }
 
     // ------------------------------------------------------------ folder choice
@@ -532,12 +528,19 @@ class ScreenshotRepository @Inject constructor(
         val found = mediaStore.queryNewest(limit, chosenFolders())
         if (found.isEmpty()) return 0
 
-        dao.upsertAll(found.map { it.toPendingEntity() })
-        return found.size
+        return insertDiscovered(found)
     }
 
-    /** Rows awaiting indexing, newest first. */
-    suspend fun nextPending(limit: Int): List<ScreenshotEntity> = dao.nextPending(limit)
+    /**
+     * Rows awaiting indexing, newest first.
+     *
+     * Recovery must finish before selection. Otherwise a later worker could run
+     * recovery after another caller has claimed a row and reset that active claim.
+     */
+    suspend fun nextPending(limit: Int): List<ScreenshotEntity> {
+        recoveryBarrier.awaitRecovery()
+        return dao.nextPending(limit)
+    }
 
     /**
      * Removes rows whose underlying file has been deleted elsewhere, and purges
@@ -571,6 +574,15 @@ class ScreenshotRepository @Inject constructor(
         newestDateAdded = runCatching { dao.newestDateAdded() }.getOrNull(),
         nowSeconds = nowSeconds,
     )
+
+    /**
+     * Inserts only rows Shelfie does not already know and returns the true number of
+     * additions. A full MediaStore scan therefore reports zero when nothing changed,
+     * so reconciliation does not keep re-scheduling an empty indexing run.
+     */
+    private suspend fun insertDiscovered(found: List<MediaStoreScreenshot>): Int =
+        dao.insertDiscoveredAll(found.map { it.toPendingEntity() })
+            .count { rowId -> rowId > 0L }
 
     private fun MediaStoreScreenshot.toPendingEntity() = ScreenshotEntity(
         mediaStoreId = mediaStoreId,

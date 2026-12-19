@@ -19,6 +19,7 @@ import com.shelfie.core.model.MediaAccess
 import com.shelfie.core.model.ThemeMode
 import dagger.hilt.android.lifecycle.HiltViewModel
 import com.shelfie.core.designsystem.component.UiMessage
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -91,22 +92,32 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch { runCatching { billing.initialise() } }
     }
 
+    /** Awaits WorkManager's enqueue transaction; cancellation remains cancellation. */
+    private suspend fun scheduleIndexing(): Boolean = try {
+        scheduler.scheduleAll()
+        true
+    } catch (error: CancellationException) {
+        throw error
+    } catch (_: Throwable) {
+        false
+    }
+
     fun onPurchase(activity: Activity) {
         viewModelScope.launch {
             when (val result = billing.purchase(activity)) {
                 PurchaseResult.Success, PurchaseResult.AlreadyOwned -> {
-                    // Free every held-back screenshot and let the background
-                    // tiers re-index them.
+                    // Free every held-back screenshot and let the unique worker
+                    // re-index them.
                     val released = quota.releaseAll()
-                    scheduler.scheduleAll()
-                    message.value = if (released > 0) {
-                        UiMessage.Plural(
+                    val scheduled = scheduleIndexing()
+                    message.value = when {
+                        !scheduled -> UiMessage.Text(R.string.settings_index_schedule_failed)
+                        released > 0 -> UiMessage.Plural(
                             R.plurals.settings_purchase_reindexing,
                             released,
                             listOf(released),
                         )
-                    } else {
-                        UiMessage.Text(R.string.settings_purchase_unlocked_message)
+                        else -> UiMessage.Text(R.string.settings_purchase_unlocked_message)
                     }
                 }
 
@@ -132,15 +143,15 @@ class SettingsViewModel @Inject constructor(
             val accepted = runCatching { billing.redeemSupporterCode(code) }.getOrDefault(false)
             if (accepted) {
                 val released = quota.releaseAll()
-                scheduler.scheduleAll()
-                message.value = if (released > 0) {
-                    UiMessage.Plural(
+                val scheduled = scheduleIndexing()
+                message.value = when {
+                    !scheduled -> UiMessage.Text(R.string.settings_index_schedule_failed)
+                    released > 0 -> UiMessage.Plural(
                         R.plurals.settings_purchase_reindexing,
                         released,
                         listOf(released),
                     )
-                } else {
-                    UiMessage.Text(R.string.settings_redeem_success)
+                    else -> UiMessage.Text(R.string.settings_redeem_success)
                 }
             } else {
                 message.value = UiMessage.Text(R.string.settings_redeem_invalid)
@@ -178,17 +189,18 @@ class SettingsViewModel @Inject constructor(
             runCatching { billing.initialise() }
 
             val owned = quota.isUnlimited()
+            var scheduled = true
             if (owned) {
                 // Held-back rows must be released here too, or a restored user is
                 // unlocked but still has an incomplete index.
                 runCatching { quota.releaseAll() }
-                scheduler.scheduleAll()
+                scheduled = scheduleIndexing()
             }
 
-            message.value = if (owned) {
-                UiMessage.Text(R.string.settings_restore_success)
-            } else {
-                UiMessage.Text(R.string.settings_restore_none)
+            message.value = when {
+                owned && !scheduled -> UiMessage.Text(R.string.settings_index_schedule_failed)
+                owned -> UiMessage.Text(R.string.settings_restore_success)
+                else -> UiMessage.Text(R.string.settings_restore_none)
             }
         }
     }
@@ -216,8 +228,11 @@ class SettingsViewModel @Inject constructor(
     fun onFoldersChosen(folderKeys: Set<String>) {
         viewModelScope.launch {
             repository.setChosenFolders(folderKeys)
-            scheduler.scheduleAll()
-            message.value = UiMessage.Text(R.string.settings_folders_saved)
+            val scheduled = scheduleIndexing()
+            message.value = UiMessage.Text(
+                if (scheduled) R.string.settings_folders_saved
+                else R.string.settings_folders_schedule_failed,
+            )
         }
     }
 
