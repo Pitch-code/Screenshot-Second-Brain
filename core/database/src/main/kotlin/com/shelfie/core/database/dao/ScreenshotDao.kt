@@ -173,8 +173,10 @@ interface ScreenshotDao {
             category_confidence = :confidence,
             primary_value = :primaryValue,
             primary_action = :primaryAction,
-            perceptual_hash = :perceptualHash,
-            blur_score = :blurScore,
+            -- Quality is best-effort. A transient analyzer failure during a reindex
+            -- must not erase a previously valid cleanup signal for unchanged bytes.
+            perceptual_hash = COALESCE(:perceptualHash, perceptual_hash),
+            blur_score = COALESCE(:blurScore, blur_score),
             indexed_at = :indexedAt,
             -- Clears any error from an earlier attempt. Without this a screenshot
             -- that failed once and then succeeded kept its stale error forever,

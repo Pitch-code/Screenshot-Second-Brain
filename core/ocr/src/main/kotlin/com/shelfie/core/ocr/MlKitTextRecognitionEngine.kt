@@ -10,13 +10,12 @@ import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.resume
@@ -38,13 +37,9 @@ import kotlin.coroutines.resume
  *
  * Three deliberate constraints:
  *
- *  - **One image in flight at a time.** Parallel recognition looks faster in a
- *    benchmark and then OOMs a 3GB device, because each in-flight bitmap holds
- *    several megabytes.
- *  - **A hard timeout per image.** Combined with the single permit above, a task
- *    whose callback never fires would otherwise hold the permit forever and
- *    silently freeze the entire indexing pipeline. The timeout guarantees the
- *    permit is always released.
+ *  - **One image in flight at a time.** The permit is held until every ML Kit task
+ *    has actually completed, so the caller can never recycle a bitmap still retained
+ *    by an InputImage. Parallel recognition also risks OOM on 3GB devices.
  *  - **The bitmap stays caller-owned.** This engine neither decodes nor recycles
  *    it, so later visual and quality stages can use the same pixels.
  *
@@ -69,7 +64,11 @@ class MlKitTextRecognitionEngine @Inject constructor() : TextRecognitionEngine {
     private val callbackExecutor = Dispatchers.Default.asExecutor()
 
     override suspend fun recognize(bitmap: Bitmap): OcrResult = permit.withPermit {
-        try {
+        // Once ML Kit receives InputImage, keep the caller's bitmap lease until the
+        // Task completion callback fires. Process death releases memory at the OS
+        // boundary; ordinary coroutine cancellation must not recycle it early.
+        withContext(NonCancellable) {
+            try {
             if (bitmap.width <= 0 || bitmap.height <= 0) {
                 return@withPermit OcrResult.Failure(
                     reason = OcrFailure.UNSUPPORTED,
@@ -77,37 +76,30 @@ class MlKitTextRecognitionEngine @Inject constructor() : TextRecognitionEngine {
                 )
             }
 
-            // The first call also loads the model, so allow extra headroom.
-            withTimeout(RECOGNITION_TIMEOUT_MILLIS) {
-                withContext(Dispatchers.Default) {
-                    recognizeBitmap(bitmap)
-                }
+            // Keep the one-in-flight permit and caller's bitmap lease until ML Kit's
+            // completion callback has fired. Returning early on a coroutine timeout
+            // would let the caller recycle pixels still retained by InputImage.
+            withContext(Dispatchers.Default) {
+                recognizeBitmap(bitmap)
             }
-        } catch (e: TimeoutCancellationException) {
-            OcrResult.Failure(
-                reason = OcrFailure.RECOGNITION_FAILED,
-                cause = e,
-                detail = "Timed out after ${RECOGNITION_TIMEOUT_MILLIS}ms",
-            )
-        } catch (e: CancellationException) {
-            // Cancellation is not a failure, and must not be reported as one.
-            // Ordered after TimeoutCancellationException because the engine's own
-            // timeout is a real recognition failure, while caller cancellation must
-            // propagate through structured concurrency.
-            throw e
-        } catch (e: SecurityException) {
-            // Preserve the existing access-loss outcome if ML Kit surfaces one.
-            OcrResult.Failure(OcrFailure.PERMISSION_DENIED, e, e.message)
-        } catch (e: OutOfMemoryError) {
-            OcrResult.Failure(OcrFailure.DECODE_FAILED, e, "Out of memory")
-        } catch (e: Exception) {
-            OcrResult.Failure(
-                reason = OcrFailure.RECOGNITION_FAILED,
-                cause = e,
-                // Class name included because ML Kit's own messages are often
-                // empty, and without this the failure is undiagnosable.
-                detail = "${e.javaClass.simpleName}: ${e.message} @ " + e.stackTrace.take(4).joinToString(" | ") { "${it.className}.${it.methodName}:${it.lineNumber}" },
-            )
+            } catch (e: CancellationException) {
+                // The non-cancellable lease boundary normally defers cancellation
+                // until Task completion; preserve cancellation if an API surfaces it.
+                throw e
+            } catch (e: SecurityException) {
+                // Preserve the existing access-loss outcome if ML Kit surfaces one.
+                OcrResult.Failure(OcrFailure.PERMISSION_DENIED, e, e.message)
+            } catch (e: OutOfMemoryError) {
+                OcrResult.Failure(OcrFailure.DECODE_FAILED, e, "Out of memory")
+            } catch (e: Exception) {
+                OcrResult.Failure(
+                    reason = OcrFailure.RECOGNITION_FAILED,
+                    cause = e,
+                    // Class name included because ML Kit's own messages are often
+                    // empty, and without this the failure is undiagnosable.
+                    detail = "${e.javaClass.simpleName}: ${e.message} @ " + e.stackTrace.take(4).joinToString(" | ") { "${it.className}.${it.methodName}:${it.lineNumber}" },
+                )
+            }
         }
     }
 
@@ -262,14 +254,6 @@ class MlKitTextRecognitionEngine @Inject constructor() : TextRecognitionEngine {
     }
 
     private companion object {
-        /**
-         * Generous, because the first use of each recogniser also initialises its
-         * model, which can take several seconds on a slow device, and the orientation
-         * probe can run up to five passes for one image. The point is only to
-         * guarantee the permit is eventually released; everything runs in this budget.
-         */
-        const val RECOGNITION_TIMEOUT_MILLIS = 60_000L
-
         /**
          * Below this many characters the upright pass counts as "found nothing", and
          * the other orientations are tried. Small, so an ordinary screenshot with only

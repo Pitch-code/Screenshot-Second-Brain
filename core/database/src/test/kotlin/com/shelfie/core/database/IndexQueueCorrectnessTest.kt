@@ -196,6 +196,23 @@ class IndexQueueCorrectnessTest {
         assertThat(saved.blurScore).isEqualTo(42.5f)
         assertThat(saved.indexedAt).isEqualTo(1_800_000_000L)
         assertThat(saved.lastError).isNull()
+
+        // Best-effort quality can fail transiently during a later re-index. Null
+        // replacements must preserve the last valid cleanup metadata.
+        dao.saveIndexResult(
+            screenshotId = id,
+            text = "₹250 paid again",
+            category = ScreenshotCategory.PAYMENTS,
+            confidence = 0.9f,
+            primaryValue = "₹250",
+            primaryAction = ScreenshotAction.COPY_TEXT,
+            perceptualHash = null,
+            blurScore = null,
+            indexedAt = 1_800_000_100L,
+        )
+        val reindexed = row(id)
+        assertThat(reindexed.perceptualHash).isEqualTo("0123456789abcdef")
+        assertThat(reindexed.blurScore).isEqualTo(42.5f)
     }
 
     @Test

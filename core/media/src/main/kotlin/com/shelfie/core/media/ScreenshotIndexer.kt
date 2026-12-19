@@ -21,9 +21,7 @@ import java.io.FileNotFoundException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -77,20 +75,15 @@ class ScreenshotIndexer @Inject constructor(
             }
 
             bitmap = traceIndexStage(IndexTraceStage.DECODE) {
-                // runInterruptible gives the timeout a chance to interrupt a blocked
-                // stream decode. withTimeoutOrNull converts only this local timeout
-                // to a normal decode miss; cancellation of the caller still escapes.
-                withTimeoutOrNull(DECODE_TIMEOUT_MILLIS) {
-                    runInterruptible(Dispatchers.IO) {
-                        bitmapDecoder.decodeDownsampled(uri, trustedDimensions)
-                    }
+                withContext(Dispatchers.IO) {
+                    bitmapDecoder.decodeDownsampled(uri, trustedDimensions)
                 }
             }
 
             val decodedBitmap = bitmap
             if (decodedBitmap == null) {
                 // Preserve the existing null-decode diagnostic and terminal SKIPPED
-                // outcome, including when the bounded decode reaches its timeout.
+                // outcome for deterministically missing, invalid, or unsupported bytes.
                 traceIndexStage(IndexTraceStage.DB_WRITE) {
                     dao.markFailed(
                         id = entity.id,
@@ -233,9 +226,6 @@ class ScreenshotIndexer @Inject constructor(
 
     private companion object {
         const val VISUAL_FALLBACK_MAX_CHARS = 16
-
-        /** Bounds malformed providers and image decoders without changing resolution. */
-        const val DECODE_TIMEOUT_MILLIS = 15_000L
     }
 }
 

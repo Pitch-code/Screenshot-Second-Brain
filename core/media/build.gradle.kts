@@ -21,4 +21,7 @@ dependencies {
     implementation(libs.androidx.work.runtime)
     implementation(libs.androidx.hilt.work)
     ksp(libs.androidx.hilt.compiler)
+
+    testImplementation(libs.robolectric)
+    testImplementation(libs.androidx.room.testing)
 }

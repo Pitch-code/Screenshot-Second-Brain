@@ -6,12 +6,12 @@ import com.google.mlkit.vision.label.ImageLabeling
 import com.google.mlkit.vision.label.defaults.ImageLabelerOptions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.resume
@@ -23,8 +23,9 @@ import kotlin.coroutines.resume
  * preserving the app's no-internet guarantee.
  *
  * Runs only as a visual fallback for text-light screenshots. Calls are bounded to
- * one image at a time and have a hard timeout. The input bitmap remains owned by
- * the caller; this engine neither decodes nor recycles it.
+ * one image at a time, and the permit/bitmap lease stays held until ML Kit's Task
+ * completion callback fires. The input bitmap remains owned by the caller; this
+ * engine neither decodes nor recycles it.
  */
 @Singleton
 class MlKitImageLabelEngine @Inject constructor() : ImageLabelEngine {
@@ -44,18 +45,16 @@ class MlKitImageLabelEngine @Inject constructor() : ImageLabelEngine {
     private val callbackExecutor = Dispatchers.Default.asExecutor()
 
     override suspend fun label(bitmap: Bitmap): List<String> = permit.withPermit {
-        try {
-            if (bitmap.width <= 0 || bitmap.height <= 0) return@withPermit emptyList()
-            withTimeout(LABEL_TIMEOUT_MILLIS) { labelBitmap(bitmap) }
-        } catch (_: TimeoutCancellationException) {
-            // Visual labels are optional; a slow labeler must not cancel OCR success.
-            emptyList()
-        } catch (e: CancellationException) {
-            // Caller cancellation still propagates through structured concurrency.
-            throw e
-        } catch (_: Throwable) {
-            // Model failures and OOM must not fail an otherwise valid index result.
-            emptyList()
+        withContext(NonCancellable) {
+            try {
+                if (bitmap.width <= 0 || bitmap.height <= 0) return@withContext emptyList()
+                labelBitmap(bitmap)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Model failures and OOM must not fail an otherwise valid result.
+                emptyList()
+            }
         }
     }
 
@@ -77,6 +76,5 @@ class MlKitImageLabelEngine @Inject constructor() : ImageLabelEngine {
     private companion object {
         /** Only reasonably sure labels, so a weak guess never overrides "Not sorted". */
         const val CONFIDENCE_THRESHOLD = 0.6f
-        const val LABEL_TIMEOUT_MILLIS = 15_000L
     }
 }
