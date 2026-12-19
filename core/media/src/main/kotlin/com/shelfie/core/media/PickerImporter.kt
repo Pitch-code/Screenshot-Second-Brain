@@ -46,7 +46,7 @@ class PickerImporter @Inject constructor(
         if (uris.isEmpty()) return@withContext 0
 
         var imported = 0
-        coordinator.prepareAndIndexCandidates {
+        coordinator.prepareAndIndexCandidates(prepare = {
             val candidates = mutableListOf<ScreenshotEntity>()
 
             // Copying and row reactivation deliberately happen inside the same
@@ -82,7 +82,7 @@ class PickerImporter @Inject constructor(
                 imported++
             }
             candidates
-        }
+        })
         imported
     }
 
