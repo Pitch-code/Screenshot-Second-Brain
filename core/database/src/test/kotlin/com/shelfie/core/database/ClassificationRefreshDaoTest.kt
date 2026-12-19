@@ -86,7 +86,37 @@ class ClassificationRefreshDaoTest {
         assertThat(saved.folderId).isEqualTo(73)
         assertThat(saved.uri).endsWith("/$id")
         assertThat(saved.displayName).isEqualTo("Screenshot_$id.png")
-        assertThat(saved.isDeleted).isTrue()
+        assertThat(saved.isDeleted).isFalse()
+    }
+
+    @Test
+    fun `deleted rows are excluded from classification refresh`() = runTest {
+        val id = insert(
+            category = ScreenshotCategory.PAYMENTS,
+            source = CategorySource.AUTOMATIC_TEXT,
+            classifierVersion = 1,
+            folderId = null,
+            isDeleted = true,
+        )
+        dao.putText(ScreenshotTextEntity(id, "Payment successful ₹500"))
+
+        assertThat(dao.nextClassificationRefreshCandidates(2, 10)).isEmpty()
+        assertThat(dao.classificationRefreshCandidateCount(2)).isEqualTo(0)
+        assertThat(
+            dao.updateClassificationOnly(
+                id = id,
+                category = ScreenshotCategory.NOT_SORTED,
+                confidence = 0f,
+                categorySource = CategorySource.UNSORTED,
+                categoryScore = 0f,
+                categoryMargin = 0f,
+                matchedRuleId = null,
+                classifierVersion = 2,
+                primaryValue = null,
+                primaryAction = ScreenshotAction.COPY_TEXT,
+            ),
+        ).isEqualTo(0)
+        assertThat(row(id).classifierVersion).isEqualTo(1)
     }
 
     @Test
@@ -153,6 +183,7 @@ class ClassificationRefreshDaoTest {
         source: CategorySource,
         classifierVersion: Int,
         folderId: Long?,
+        isDeleted: Boolean = false,
     ): Long {
         val mediaStoreId = nextMediaStoreId++
         val id = dao.insertDiscovered(
@@ -178,8 +209,8 @@ class ClassificationRefreshDaoTest {
                 blurScore = 41.5f,
                 indexedAt = 1_800_000_123L,
                 attemptCount = 2,
-                isDeleted = true,
-                deletedAt = 1_800_000_500L,
+                isDeleted = isDeleted,
+                deletedAt = if (isDeleted) 1_800_000_500L else null,
                 lastError = "old OCR diagnostic",
                 folderId = folderId,
             ),
