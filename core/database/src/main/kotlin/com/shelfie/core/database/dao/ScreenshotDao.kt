@@ -453,19 +453,16 @@ interface ScreenshotDao {
      */
     @Query(
         """
-        SELECT COUNT(*) AS total,
-               COALESCE(SUM(CASE WHEN index_state = 'INDEXED' THEN 1 ELSE 0 END), 0) AS indexed,
-               COALESCE(
-                   SUM(
-                       CASE WHEN index_state IN ('PENDING', 'IN_PROGRESS')
-                                  OR (index_state = 'FAILED' AND attempt_count < :maxAttempts)
-                            THEN 1 ELSE 0
-                       END
-                   ),
-                   0
-               ) AS outstanding
-        FROM screenshots
-        WHERE is_deleted = 0
+        SELECT
+            (SELECT COUNT(*) FROM screenshots WHERE is_deleted = 0) AS total,
+            (SELECT COUNT(*) FROM screenshots
+             WHERE is_deleted = 0 AND index_state = 'INDEXED') AS indexed,
+            (SELECT COUNT(*) FROM screenshots
+             WHERE is_deleted = 0
+               AND (
+                   index_state IN ('PENDING', 'IN_PROGRESS')
+                   OR (index_state = 'FAILED' AND attempt_count < :maxAttempts)
+               )) AS outstanding
         """,
     )
     fun observeProgressCounts(
