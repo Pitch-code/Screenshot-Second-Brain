@@ -454,12 +454,15 @@ interface ScreenshotDao {
     @Query(
         """
         SELECT COUNT(*) AS total,
-               COUNT(CASE WHEN index_state = 'INDEXED' THEN 1 END) AS indexed,
-               COUNT(
-                   CASE WHEN index_state IN ('PENDING', 'IN_PROGRESS')
-                          OR (index_state = 'FAILED' AND attempt_count < :maxAttempts)
-                        THEN 1
-                   END
+               COALESCE(SUM(CASE WHEN index_state = 'INDEXED' THEN 1 ELSE 0 END), 0) AS indexed,
+               COALESCE(
+                   SUM(
+                       CASE WHEN index_state IN ('PENDING', 'IN_PROGRESS')
+                                  OR (index_state = 'FAILED' AND attempt_count < :maxAttempts)
+                            THEN 1 ELSE 0
+                       END
+                   ),
+                   0
                ) AS outstanding
         FROM screenshots
         WHERE is_deleted = 0
