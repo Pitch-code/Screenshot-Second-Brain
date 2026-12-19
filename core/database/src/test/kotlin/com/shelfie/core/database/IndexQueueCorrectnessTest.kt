@@ -6,7 +6,10 @@ import com.google.common.truth.Truth.assertWithMessage
 import com.shelfie.core.database.dao.MAX_INDEX_ATTEMPTS
 import com.shelfie.core.database.dao.ScreenshotDao
 import com.shelfie.core.database.entity.ScreenshotEntity
+import com.shelfie.core.database.entity.ScreenshotTextEntity
 import com.shelfie.core.model.IndexState
+import com.shelfie.core.model.ScreenshotCategory
+import com.shelfie.core.model.ScreenshotSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -106,6 +109,61 @@ class IndexQueueCorrectnessTest {
         assertThat(dao.totalCount()).isEqualTo(1)
         assertThat(row(id).indexState).isEqualTo(IndexState.INDEXED)
         assertThat(row(id).displayName).isEqualTo(existing.displayName)
+    }
+
+    @Test
+    fun `picker re-import restores visibility retries and removes stale text`() = runTest {
+        val original = ScreenshotEntity(
+            mediaStoreId = -99L,
+            uri = "/old/local.jpg",
+            displayName = "Old.jpg",
+            relativePath = "",
+            dateAdded = 1_700_000_000L,
+            sizeBytes = 100,
+            width = 100,
+            height = 200,
+            indexState = IndexState.SKIPPED,
+            category = ScreenshotCategory.PRODUCTS,
+            categoryConfidence = 1f,
+            primaryValue = "stale",
+            perceptualHash = "old-hash",
+            blurScore = 12f,
+            indexedAt = 1_700_000_001L,
+            attemptCount = MAX_INDEX_ATTEMPTS,
+            isDeleted = true,
+            deletedAt = 1_700_000_002L,
+            source = ScreenshotSource.PICKER,
+            localThumbnailPath = "/old/local.jpg",
+        )
+        val id = dao.insertDiscovered(original)
+        dao.putText(ScreenshotTextEntity(screenshotId = id, text = "stale OCR"))
+
+        val refreshedId = dao.reactivatePicker(
+            original.copy(
+                uri = "/new/local.jpg",
+                displayName = "New.jpg",
+                dateAdded = 1_800_000_000L,
+                sizeBytes = 200,
+                width = 200,
+                height = 400,
+                localThumbnailPath = "/new/local.jpg",
+            ),
+        )
+
+        assertThat(refreshedId).isEqualTo(id)
+        val refreshed = row(id)
+        assertThat(refreshed.indexState).isEqualTo(IndexState.PENDING)
+        assertThat(refreshed.attemptCount).isEqualTo(0)
+        assertThat(refreshed.isDeleted).isFalse()
+        assertThat(refreshed.deletedAt).isNull()
+        assertThat(refreshed.primaryValue).isNull()
+        assertThat(refreshed.perceptualHash).isNull()
+        assertThat(refreshed.blurScore).isNull()
+        assertThat(refreshed.indexedAt).isNull()
+        assertThat(refreshed.category).isEqualTo(ScreenshotCategory.PRODUCTS)
+        assertThat(refreshed.uri).isEqualTo("/new/local.jpg")
+        assertThat(dao.textFor(id)).isNull()
+        assertThat(dao.claimForIndexing(id)).isEqualTo(1)
     }
 
     @Test

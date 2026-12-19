@@ -94,8 +94,13 @@ class RecentIndexWorker @AssistedInject constructor(
         val scheduleNewWorker = runLegacyPass(repository, coordinator) { done, total ->
             setProgress(indexProgressData(done, total))
         }
-        if (scheduleNewWorker) runCatching { scheduler.scheduleIndex() }
-        return Result.success()
+        if (!scheduleNewWorker) return Result.success()
+        return try {
+            scheduler.scheduleIndex()
+            Result.success()
+        } catch (_: Throwable) {
+            Result.retry()
+        }
     }
 }
 
@@ -117,8 +122,13 @@ class BacklogIndexWorker @AssistedInject constructor(
         val scheduleNewWorker = runLegacyPass(repository, coordinator) { done, total ->
             setProgress(indexProgressData(done, total))
         }
-        if (scheduleNewWorker) runCatching { scheduler.scheduleIndex() }
-        return Result.success()
+        if (!scheduleNewWorker) return Result.success()
+        return try {
+            scheduler.scheduleIndex()
+            Result.success()
+        } catch (_: Throwable) {
+            Result.retry()
+        }
     }
 }
 
@@ -132,18 +142,19 @@ class ReconcileWorker @AssistedInject constructor(
 ) : CoroutineWorker(context, params) {
 
     override suspend fun doWork(): Result {
-        return runCatching { repository.reconcile() }
-            .fold(
-                onSuccess = { report ->
-                    // Reconcile discovers rows but does not OCR them. Hand new rows
-                    // to the single unique indexing chain.
-                    if (report is ReconcileReport.Completed && report.discovered > 0) {
-                        scheduler.scheduleAll()
-                    }
-                    Result.success()
-                },
-                onFailure = { Result.retry() },
-            )
+        return try {
+            val report = repository.reconcile()
+            // Reconcile discovers rows but does not OCR them. Hand genuine new rows
+            // to the single unique indexing chain and await the durable enqueue.
+            if (report is ReconcileReport.Completed && report.discovered > 0) {
+                scheduler.scheduleAll()
+            }
+            Result.success()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Throwable) {
+            Result.retry()
+        }
     }
 }
 

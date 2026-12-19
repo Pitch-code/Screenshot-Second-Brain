@@ -41,8 +41,9 @@ interface ScreenshotDao {
     suspend fun idForMediaStoreId(mediaStoreId: Long): Long?
 
     /**
-     * Refreshes the durable local copy behind an existing picker row without
-     * resetting its category, folder, retry history, or entitlement state.
+     * Refreshes the durable local copy and makes an explicit picker re-import
+     * visible and eligible for a fresh indexing attempt. Folder/category choices
+     * are deliberately retained; generated values and quality signals are cleared.
      */
     @Query(
         """
@@ -53,7 +54,17 @@ interface ScreenshotDao {
             size_bytes = :sizeBytes,
             width = :width,
             height = :height,
-            local_thumbnail_path = :localThumbnailPath
+            local_thumbnail_path = :localThumbnailPath,
+            index_state = 'PENDING',
+            attempt_count = 0,
+            is_deleted = 0,
+            deleted_at = NULL,
+            last_error = NULL,
+            primary_value = NULL,
+            primary_action = NULL,
+            perceptual_hash = NULL,
+            blur_score = NULL,
+            indexed_at = NULL
         WHERE media_store_id = :mediaStoreId AND source = 'PICKER'
         """,
     )
@@ -67,6 +78,30 @@ interface ScreenshotDao {
         height: Int,
         localThumbnailPath: String?,
     ): Int
+
+    /**
+     * Makes an explicit picker re-import visible and eligible again, and removes
+     * OCR text derived from the previous bytes before the row is reprocessed.
+     * User folder/category choices are retained until the new automatic result is
+     * committed; Phase 2 gives those choices explicit provenance.
+     */
+    @Transaction
+    suspend fun reactivatePicker(screenshot: ScreenshotEntity): Long? {
+        val id = idForMediaStoreId(screenshot.mediaStoreId) ?: return null
+        val updated = refreshPickerMetadata(
+            mediaStoreId = screenshot.mediaStoreId,
+            uri = screenshot.uri,
+            displayName = screenshot.displayName,
+            dateAdded = screenshot.dateAdded,
+            sizeBytes = screenshot.sizeBytes,
+            width = screenshot.width,
+            height = screenshot.height,
+            localThumbnailPath = screenshot.localThumbnailPath,
+        )
+        if (updated != 1) return null
+        deleteTextFor(listOf(id))
+        return id
+    }
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun putText(text: ScreenshotTextEntity)

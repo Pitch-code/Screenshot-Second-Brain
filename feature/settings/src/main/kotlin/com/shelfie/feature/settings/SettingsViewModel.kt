@@ -98,7 +98,7 @@ class SettingsViewModel @Inject constructor(
                     // Free every held-back screenshot and let the unique worker
                     // re-index them.
                     val released = quota.releaseAll()
-                    scheduler.scheduleAll()
+                    runCatching { scheduler.scheduleAll() }
                     message.value = if (released > 0) {
                         UiMessage.Plural(
                             R.plurals.settings_purchase_reindexing,
@@ -132,7 +132,7 @@ class SettingsViewModel @Inject constructor(
             val accepted = runCatching { billing.redeemSupporterCode(code) }.getOrDefault(false)
             if (accepted) {
                 val released = quota.releaseAll()
-                scheduler.scheduleAll()
+                runCatching { scheduler.scheduleAll() }
                 message.value = if (released > 0) {
                     UiMessage.Plural(
                         R.plurals.settings_purchase_reindexing,
@@ -182,7 +182,7 @@ class SettingsViewModel @Inject constructor(
                 // Held-back rows must be released here too, or a restored user is
                 // unlocked but still has an incomplete index.
                 runCatching { quota.releaseAll() }
-                scheduler.scheduleAll()
+                runCatching { scheduler.scheduleAll() }
             }
 
             message.value = if (owned) {
@@ -216,7 +216,7 @@ class SettingsViewModel @Inject constructor(
     fun onFoldersChosen(folderKeys: Set<String>) {
         viewModelScope.launch {
             repository.setChosenFolders(folderKeys)
-            scheduler.scheduleAll()
+            runCatching { scheduler.scheduleAll() }
             message.value = UiMessage.Text(R.string.settings_folders_saved)
         }
     }

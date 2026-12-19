@@ -65,7 +65,8 @@ class ImmediateIndexer @Inject constructor(
 
         // One unique worker owns all deferred indexing. Repeated scheduling is
         // harmless because WorkManager keeps the active unique chain.
-        scheduler.scheduleAll()
+        runCatching { scheduler.scheduleAll() }
+            .onFailure { repository.recordGlobalError("Scheduling indexing failed: ${it.message}") }
 
         // Keep making progress while the app is visible. This uses the same
         // coordinator lock as WorkManager rather than running a second queue loop.
@@ -99,7 +100,8 @@ class ImmediateIndexer @Inject constructor(
         if (repository.currentAccess() == MediaAccess.DENIED) return@launch
 
         warmUpMutex.withLock { runImmediatePass() }
-        scheduler.scheduleAll()
+        runCatching { scheduler.scheduleAll() }
+            .onFailure { repository.recordGlobalError("Scheduling retry failed: ${it.message}") }
         ensureDraining(scope)
     }
 
@@ -113,7 +115,8 @@ class ImmediateIndexer @Inject constructor(
         if (result is RescanResult.Completed) {
             coordinator.drain(IndexTierPolicy.CATCH_UP_BATCH)
         }
-        scheduler.scheduleAll()
+        runCatching { scheduler.scheduleAll() }
+            .onFailure { repository.recordGlobalError("Scheduling refresh failed: ${it.message}") }
         result
     }
 

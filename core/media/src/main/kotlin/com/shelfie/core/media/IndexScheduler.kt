@@ -8,6 +8,7 @@ import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
+import androidx.work.await
 import com.shelfie.core.media.work.IndexWorker
 import com.shelfie.core.media.work.ReconcileWorker
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -30,12 +31,12 @@ class IndexScheduler @Inject constructor(
      * foreground service on older Android versions, while the visible fast path
      * already handles immediacy.
      */
-    fun scheduleIndex() {
+    suspend fun scheduleIndex() {
         workManager.enqueueUniqueWork(
             WORK_INDEX,
             ExistingWorkPolicy.KEEP,
             indexRequest(),
-        )
+        ).await()
     }
 
     /**
@@ -45,12 +46,12 @@ class IndexScheduler @Inject constructor(
      * would discard its own continuation. APPEND_OR_REPLACE keeps the requests
      * serial and also recovers if an older chain ended in failure or cancellation.
      */
-    internal fun scheduleContinuation() {
+    internal suspend fun scheduleContinuation() {
         workManager.enqueueUniqueWork(
             WORK_INDEX,
             ExistingWorkPolicy.APPEND_OR_REPLACE,
             indexRequest(),
-        )
+        ).await()
     }
 
     private fun indexRequest() = OneTimeWorkRequestBuilder<IndexWorker>()
@@ -66,7 +67,7 @@ class IndexScheduler @Inject constructor(
      * Reconciles periodically so screenshots missed while the process was dead are
      * eventually discovered.
      */
-    fun schedulePeriodicReconcile() {
+    suspend fun schedulePeriodicReconcile() {
         val request = PeriodicWorkRequestBuilder<ReconcileWorker>(
             IndexTierPolicy.RECONCILE_INTERVAL_HOURS,
             TimeUnit.HOURS,
@@ -83,11 +84,11 @@ class IndexScheduler @Inject constructor(
             WORK_RECONCILE,
             ExistingPeriodicWorkPolicy.KEEP,
             request,
-        )
+        ).await()
     }
 
     /** Called once media access is granted, and on every cold start. */
-    fun scheduleAll() {
+    suspend fun scheduleAll() {
         scheduleIndex()
         schedulePeriodicReconcile()
     }

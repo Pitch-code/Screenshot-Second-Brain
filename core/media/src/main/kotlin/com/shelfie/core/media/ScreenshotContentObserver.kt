@@ -10,6 +10,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -28,6 +30,8 @@ class ScreenshotContentObserver @Inject constructor(
 ) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    /** Coalesces OEM callback bursts so they cannot run duplicate MediaStore scans. */
+    private val discoveryMutex = Mutex()
     private var observer: ContentObserver? = null
 
     fun start() {
@@ -59,11 +63,13 @@ class ScreenshotContentObserver @Inject constructor(
 
     private fun onMediaStoreChanged() {
         scope.launch {
-            runCatching { repository.discoverNew() }
+            discoveryMutex.withLock {
+                runCatching { repository.discoverNew() }
 
-            // Do not return early when discovery finds nothing. An event for an
-            // already-known row is still a useful prompt to drain pending work.
-            coordinator.drain(MAX_IMMEDIATE_ON_CHANGE)
+                // Do not return early when discovery finds nothing. An event for an
+                // already-known row is still a useful prompt to drain pending work.
+                coordinator.drain(MAX_IMMEDIATE_ON_CHANGE)
+            }
         }
     }
 

@@ -55,22 +55,10 @@ class PickerImporter @Inject constructor(
             val id = if (rowId > 0L) {
                 rowId
             } else {
-                // The stable picker key already exists. Refresh only the durable
-                // local-copy metadata; never reset its category/folder/index state.
-                runCatching {
-                    dao.refreshPickerMetadata(
-                        mediaStoreId = entity.mediaStoreId,
-                        uri = entity.uri,
-                        displayName = entity.displayName,
-                        dateAdded = entity.dateAdded,
-                        sizeBytes = entity.sizeBytes,
-                        width = entity.width,
-                        height = entity.height,
-                        localThumbnailPath = entity.localThumbnailPath,
-                    )
-                }.getOrNull() ?: continue
-
-                dao.idForMediaStoreId(entity.mediaStoreId) ?: continue
+                // Re-picking is an explicit request to use these bytes again. Make
+                // a deleted/failed/held row visible and PENDING, clear stale FTS
+                // text, but retain user folder/category choices.
+                runCatching { dao.reactivatePicker(entity) }.getOrNull() ?: continue
             }
 
             candidates += entity.copy(id = id)
