@@ -69,8 +69,8 @@ class BitmapDecoderBoundsTest {
 
     @Test
     fun `decodeDownsampled produces a bitmap for a real image`() {
-        // This is what MlKitTextRecognitionEngine calls. Null here meant
-        // OcrFailure.DECODE_FAILED and a SKIPPED screenshot.
+        // This is what ScreenshotIndexer calls. Null here is recorded as a
+        // terminal SKIPPED result with the existing decode diagnostic.
         val bitmap = decoder.decodeDownsampled(pngUri)
 
         assertThat(bitmap).isNotNull()
@@ -81,11 +81,18 @@ class BitmapDecoderBoundsTest {
     }
 
     @Test
-    fun `decodeForAnalysis produces a bitmap for a real image`() {
-        val bitmap = decoder.decodeForAnalysis(pngUri)
+    fun `trusted dimensions drive downsample calculation`() {
+        // The real image is 8x4. Trusted 2880x1440 metadata chooses inSampleSize=2,
+        // proving decodeDownsampled used the supplied dimensions for its calculation.
+        val bitmap = decoder.decodeDownsampled(
+            pngUri,
+            trustedDimensions = 2880 to 1440,
+        )
 
         assertThat(bitmap).isNotNull()
-        bitmap!!.recycle()
+        assertThat(bitmap!!.width).isEqualTo(PNG_WIDTH / 2)
+        assertThat(bitmap.height).isEqualTo(PNG_HEIGHT / 2)
+        bitmap.recycle()
     }
 
     @Test
@@ -151,16 +158,6 @@ class BitmapDecoderBoundsTest {
         assertThat(bitmap!!.width).isEqualTo(PNG_WIDTH)
         assertThat(bitmap.height).isEqualTo(PNG_HEIGHT)
         bitmap.recycle()
-    }
-
-    @Test
-    fun `decodeForAnalysis produces a bitmap for a bare filesystem path`() {
-        // Feeds the Cleanup screen's duplicate and blur signals, which were
-        // silently empty for every picker-imported screenshot.
-        val bitmap = decoder.decodeForAnalysis(pngFile.absolutePath.toUri())
-
-        assertThat(bitmap).isNotNull()
-        bitmap!!.recycle()
     }
 
     @Test

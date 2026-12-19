@@ -45,12 +45,7 @@ class IndexWorker @AssistedInject constructor(
         }
 
         while (true) {
-            val batch = coordinator.drain(
-                limit = IndexTierPolicy.INDEX_CHUNK,
-                reportProgress = { done, total ->
-                    setProgress(indexProgressData(done, total))
-                },
-            )
+            val batch = coordinator.drain(limit = IndexTierPolicy.INDEX_CHUNK)
 
             when (
                 nextIndexRunAction(
@@ -93,9 +88,7 @@ class RecentIndexWorker @AssistedInject constructor(
 ) : CoroutineWorker(context, params) {
 
     override suspend fun doWork(): Result {
-        val scheduleNewWorker = runLegacyPass(repository, coordinator) { done, total ->
-            setProgress(indexProgressData(done, total))
-        }
+        val scheduleNewWorker = runLegacyPass(repository, coordinator)
         if (!scheduleNewWorker) return Result.success()
         return try {
             scheduler.scheduleIndex()
@@ -123,9 +116,7 @@ class BacklogIndexWorker @AssistedInject constructor(
 ) : CoroutineWorker(context, params) {
 
     override suspend fun doWork(): Result {
-        val scheduleNewWorker = runLegacyPass(repository, coordinator) { done, total ->
-            setProgress(indexProgressData(done, total))
-        }
+        val scheduleNewWorker = runLegacyPass(repository, coordinator)
         if (!scheduleNewWorker) return Result.success()
         return try {
             scheduler.scheduleIndex()
@@ -168,7 +159,6 @@ class ReconcileWorker @AssistedInject constructor(
 private suspend fun runLegacyPass(
     repository: ScreenshotRepository,
     coordinator: IndexCoordinator,
-    reportProgress: suspend (done: Int, total: Int) -> Unit,
 ): Boolean {
     try {
         repository.discoverAll()
@@ -178,7 +168,7 @@ private suspend fun runLegacyPass(
         return true
     }
 
-    val result = coordinator.drain(IndexTierPolicy.INDEX_CHUNK, reportProgress)
+    val result = coordinator.drain(IndexTierPolicy.INDEX_CHUNK)
     return result.unexpectedFailure || (!result.accessLost && result.workMayRemain)
 }
 
@@ -200,11 +190,3 @@ internal enum class IndexRunAction {
     EnqueueContinuation,
     Retry,
 }
-
-internal fun indexProgressData(done: Int, total: Int) = androidx.work.workDataOf(
-    KEY_PROGRESS_DONE to done,
-    KEY_PROGRESS_TOTAL to total,
-)
-
-const val KEY_PROGRESS_DONE = "progress_done"
-const val KEY_PROGRESS_TOTAL = "progress_total"

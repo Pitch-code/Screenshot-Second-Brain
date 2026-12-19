@@ -1,7 +1,6 @@
 package com.shelfie.core.ocr
 
 import android.graphics.Bitmap
-import android.net.Uri
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.Text
 import com.google.mlkit.vision.text.TextRecognition
@@ -12,12 +11,12 @@ import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import java.io.FileNotFoundException
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.resume
@@ -46,15 +45,14 @@ import kotlin.coroutines.resume
  *    whose callback never fires would otherwise hold the permit forever and
  *    silently freeze the entire indexing pipeline. The timeout guarantees the
  *    permit is always released.
- *  - **Bitmaps are always recycled**, including on the failure path.
+ *  - **The bitmap stays caller-owned.** This engine neither decodes nor recycles
+ *    it, so later visual and quality stages can use the same pixels.
  *
  * Uses the bundled model, so nothing is downloaded and no network permission is
  * required.
  */
 @Singleton
-class MlKitTextRecognitionEngine @Inject constructor(
-    private val bitmapDecoder: BitmapDecoder,
-) : TextRecognitionEngine {
+class MlKitTextRecognitionEngine @Inject constructor() : TextRecognitionEngine {
 
     private val latinRecognizer by lazy {
         TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
@@ -67,16 +65,11 @@ class MlKitTextRecognitionEngine @Inject constructor(
     /** Bounds concurrent recognition to a single image. */
     private val permit = Semaphore(permits = 1)
 
-    override suspend fun recognize(uri: Uri): OcrResult = permit.withPermit {
-        var bitmap: Bitmap? = null
-        try {
-            bitmap = withContext(Dispatchers.IO) {
-                bitmapDecoder.decodeDownsampled(uri)
-            } ?: return@withPermit OcrResult.Failure(
-                reason = OcrFailure.DECODE_FAILED,
-                detail = "Could not decode $uri",
-            )
+    /** ML Kit listeners otherwise default to the main thread. */
+    private val callbackExecutor = Dispatchers.Default.asExecutor()
 
+    override suspend fun recognize(bitmap: Bitmap): OcrResult = permit.withPermit {
+        try {
             if (bitmap.width <= 0 || bitmap.height <= 0) {
                 return@withPermit OcrResult.Failure(
                     reason = OcrFailure.UNSUPPORTED,
@@ -86,7 +79,9 @@ class MlKitTextRecognitionEngine @Inject constructor(
 
             // The first call also loads the model, so allow extra headroom.
             withTimeout(RECOGNITION_TIMEOUT_MILLIS) {
-                recognizeBitmap(bitmap)
+                withContext(Dispatchers.Default) {
+                    recognizeBitmap(bitmap)
+                }
             }
         } catch (e: TimeoutCancellationException) {
             OcrResult.Failure(
@@ -96,25 +91,12 @@ class MlKitTextRecognitionEngine @Inject constructor(
             )
         } catch (e: CancellationException) {
             // Cancellation is not a failure, and must not be reported as one.
-            //
-            // CancellationException is an Exception, so the generic catch below
-            // used to swallow it: navigating away mid-recognition marked the
-            // screenshot FAILED *and consumed a retry attempt*. Three interruptions
-            // and a perfectly readable screenshot became permanently ineligible for
-            // indexing, with "JobCancellationException: Job was cancelled" as the
-            // only trace. Rethrowing also restores structured concurrency, which
-            // requires cancellation to propagate. ScreenshotIndexer returns its
-            // active claim to PENDING without consuming an attempt; coordinator
-            // batches normally avoid lifecycle cancellation mid-item altogether.
-            //
-            // Ordered after TimeoutCancellationException on purpose: a timeout *is*
-            // a genuine failure, and it is a subclass of this.
+            // Ordered after TimeoutCancellationException because the engine's own
+            // timeout is a real recognition failure, while caller cancellation must
+            // propagate through structured concurrency.
             throw e
-        } catch (e: FileNotFoundException) {
-            // The user deleted the file elsewhere; the MediaStore row is stale.
-            OcrResult.Failure(OcrFailure.FILE_MISSING, e, e.message)
         } catch (e: SecurityException) {
-            // Permission revoked mid-session. Never cache the granted state.
+            // Preserve the existing access-loss outcome if ML Kit surfaces one.
             OcrResult.Failure(OcrFailure.PERMISSION_DENIED, e, e.message)
         } catch (e: OutOfMemoryError) {
             OcrResult.Failure(OcrFailure.DECODE_FAILED, e, "Out of memory")
@@ -126,8 +108,6 @@ class MlKitTextRecognitionEngine @Inject constructor(
                 // empty, and without this the failure is undiagnosable.
                 detail = "${e.javaClass.simpleName}: ${e.message} @ " + e.stackTrace.take(4).joinToString(" | ") { "${it.className}.${it.methodName}:${it.lineNumber}" },
             )
-        } finally {
-            bitmap?.recycle()
         }
     }
 
@@ -221,15 +201,17 @@ class MlKitTextRecognitionEngine @Inject constructor(
     ): OcrResult =
         suspendCancellableCoroutine { continuation ->
             recognizer.process(image)
-                .addOnSuccessListener { visionText ->
-                    continuation.resumeIfActive(
-                        OcrResult.Success(
-                            text = visionText.inReadingOrder(imageHeight),
-                            blockCount = visionText.textBlocks.size,
-                        ),
-                    )
+                .addOnSuccessListener(callbackExecutor) { visionText ->
+                    if (continuation.isActive) {
+                        continuation.resumeIfActive(
+                            OcrResult.Success(
+                                text = visionText.inReadingOrder(imageHeight),
+                                blockCount = visionText.textBlocks.size,
+                            ),
+                        )
+                    }
                 }
-                .addOnFailureListener { error ->
+                .addOnFailureListener(callbackExecutor) { error ->
                     continuation.resumeIfActive(
                         OcrResult.Failure(
                             reason = OcrFailure.RECOGNITION_FAILED,
@@ -238,7 +220,7 @@ class MlKitTextRecognitionEngine @Inject constructor(
                         ),
                     )
                 }
-                .addOnCanceledListener {
+                .addOnCanceledListener(callbackExecutor) {
                     continuation.resumeIfActive(
                         OcrResult.Failure(
                             reason = OcrFailure.RECOGNITION_FAILED,

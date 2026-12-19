@@ -1,5 +1,6 @@
 package com.shelfie.core.media
 
+import android.graphics.Bitmap
 import androidx.core.net.toUri
 import com.shelfie.core.classify.ScreenshotClassifier
 import com.shelfie.core.classify.UserRule
@@ -9,23 +10,35 @@ import com.shelfie.core.database.dao.ScreenshotDao
 import com.shelfie.core.database.entity.ScreenshotEntity
 import com.shelfie.core.model.IndexState
 import com.shelfie.core.model.ScreenshotCategory
+import com.shelfie.core.model.ScreenshotSource
+import com.shelfie.core.ocr.BitmapDecoder
 import com.shelfie.core.ocr.ImageAnalyzer
 import com.shelfie.core.ocr.ImageLabelEngine
 import com.shelfie.core.ocr.OcrFailure
 import com.shelfie.core.ocr.OcrResult
 import com.shelfie.core.ocr.TextRecognitionEngine
+import java.io.FileNotFoundException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Indexes one screenshot: claim it, read text, classify it, and persist the result.
+ * Indexes one screenshot: claim it, decode it once, analyze the shared bitmap,
+ * and persist the complete result atomically.
+ *
+ * This class owns the decoded bitmap. OCR and visual labelling borrow it without
+ * recycling it; quality analysis may create and recycle only its own tiny copy.
  * Each item commits independently, so process death loses at most one item's work.
  */
 @Singleton
 class ScreenshotIndexer @Inject constructor(
     private val dao: ScreenshotDao,
+    private val bitmapDecoder: BitmapDecoder,
     private val recognitionEngine: TextRecognitionEngine,
     private val classifier: ScreenshotClassifier,
     private val imageAnalyzer: ImageAnalyzer,
@@ -50,92 +63,179 @@ class ScreenshotIndexer @Inject constructor(
         // one SQL statement, so only one concurrent caller can proceed.
         if (dao.claimForIndexing(entity.id) == 0) return IndexOutcome.AlreadyClaimed
 
+        var bitmap: Bitmap? = null
         return try {
             val uri = entity.uri.toUri()
 
-            when (val result = recognitionEngine.recognize(uri)) {
-                is OcrResult.Success -> {
-                    var classification = classifier.classify(result.text, rules)
+            // MediaStore dimensions describe the bytes behind its URI and avoid a
+            // bounds-only stream open. Picker rows point at a downscaled local copy
+            // while retaining the original dimensions, so they must read bounds.
+            val trustedDimensions = if (entity.source == ScreenshotSource.MEDIA_STORE) {
+                entity.width to entity.height
+            } else {
+                null
+            }
 
-                    // Only text-light screenshots that text classification could
-                    // not place pay for the visual fallback model.
-                    if (classification.category == ScreenshotCategory.NOT_SORTED &&
-                        result.text.trim().length < VISUAL_FALLBACK_MAX_CHARS
-                    ) {
-                        val visual = VisualCategories.categoryFor(imageLabelEngine.label(uri))
-                        if (visual != null) {
-                            classification = classification.copy(
-                                category = visual,
-                                confidence = 0.5,
+            bitmap = traceIndexStage(IndexTraceStage.DECODE) {
+                // runInterruptible gives the timeout a chance to interrupt a blocked
+                // stream decode. withTimeoutOrNull converts only this local timeout
+                // to a normal decode miss; cancellation of the caller still escapes.
+                withTimeoutOrNull(DECODE_TIMEOUT_MILLIS) {
+                    runInterruptible(Dispatchers.IO) {
+                        bitmapDecoder.decodeDownsampled(uri, trustedDimensions)
+                    }
+                }
+            }
+
+            val decodedBitmap = bitmap
+            if (decodedBitmap == null) {
+                // Preserve the existing null-decode diagnostic and terminal SKIPPED
+                // outcome, including when the bounded decode reaches its timeout.
+                traceIndexStage(IndexTraceStage.DB_WRITE) {
+                    dao.markFailed(
+                        id = entity.id,
+                        state = IndexState.SKIPPED,
+                        error = "Could not decode $uri",
+                    )
+                }
+                IndexOutcome.Skipped
+            } else {
+                when (
+                    val result = traceIndexStage(IndexTraceStage.OCR) {
+                        recognitionEngine.recognize(decodedBitmap)
+                    }
+                ) {
+                    is OcrResult.Success -> {
+                        var classification = traceIndexStage(IndexTraceStage.CLASSIFY) {
+                            classifier.classify(result.text, rules)
+                        }
+
+                        // Only text-light screenshots that text classification could
+                        // not place pay for the visual fallback model.
+                        if (classification.category == ScreenshotCategory.NOT_SORTED &&
+                            result.text.trim().length < VISUAL_FALLBACK_MAX_CHARS
+                        ) {
+                            val visual = traceIndexStage(IndexTraceStage.VISUAL_LABEL) {
+                                VisualCategories.categoryFor(imageLabelEngine.label(decodedBitmap))
+                            }
+                            if (visual != null) {
+                                classification = classification.copy(
+                                    category = visual,
+                                    confidence = 0.5,
+                                )
+                            }
+                        }
+
+                        // Duplicate and blur signals are best-effort metadata. The
+                        // analyzer owns only its small scaled copy, not decodedBitmap.
+                        val quality = traceIndexStage(IndexTraceStage.QUALITY) {
+                            imageAnalyzer.analyze(decodedBitmap)
+                        }
+
+                        traceIndexStage(IndexTraceStage.DB_WRITE) {
+                            dao.saveIndexResult(
+                                screenshotId = entity.id,
+                                text = result.text,
+                                category = classification.category,
+                                confidence = classification.confidence.toFloat(),
+                                primaryValue = classification.primaryValue,
+                                primaryAction = classification.primaryAction,
+                                perceptualHash = quality?.perceptualHash,
+                                blurScore = quality?.blurVariance?.toFloat(),
+                                indexedAt = nowSeconds,
                             )
                         }
+
+                        // Empty recognised text is still a successful read. The row's
+                        // INDEXED state plus empty text records that without presenting
+                        // a normal photo as an error in diagnostics.
+                        IndexOutcome.Indexed
                     }
 
-                    // Duplicate and blur signals are best-effort cleanup metadata.
-                    imageAnalyzer.analyze(uri)?.let { quality ->
-                        dao.setQuality(
-                            id = entity.id,
-                            hash = quality.perceptualHash,
-                            blurScore = quality.blurVariance.toFloat(),
-                        )
-                    }
-
-                    dao.saveIndexResult(
-                        screenshotId = entity.id,
-                        text = result.text,
-                        category = classification.category,
-                        confidence = classification.confidence.toFloat(),
-                        primaryValue = classification.primaryValue,
-                        indexedAt = nowSeconds,
+                    is OcrResult.Failure -> persistFailure(
+                        entity = entity,
+                        failure = result,
+                        nowSeconds = nowSeconds,
                     )
-
-                    // Empty recognised text is still a successful read. The row's
-                    // INDEXED state plus empty text records that without presenting
-                    // a normal photo as an error in diagnostics.
-                    IndexOutcome.Indexed
-                }
-
-                is OcrResult.Failure -> {
-                    val detail = result.detail ?: result.cause?.message ?: result.reason.name
-
-                    when (result.reason) {
-                        OcrFailure.FILE_MISSING -> {
-                            dao.softDelete(listOf(entity.id), nowSeconds)
-                            IndexOutcome.Gone
-                        }
-
-                        OcrFailure.PERMISSION_DENIED -> {
-                            // Access loss is not the item's fault and consumes no
-                            // retry attempt. Put the active claim back in the queue.
-                            dao.setLastError(entity.id, detail)
-                            dao.requeue(entity.id)
-                            IndexOutcome.AccessLost
-                        }
-
-                        OcrFailure.DECODE_FAILED, OcrFailure.UNSUPPORTED -> {
-                            dao.markFailed(entity.id, IndexState.SKIPPED, detail)
-                            IndexOutcome.Skipped
-                        }
-
-                        OcrFailure.RECOGNITION_FAILED -> {
-                            dao.markFailed(entity.id, IndexState.FAILED, detail)
-                            IndexOutcome.Retryable
-                        }
-                    }
                 }
             }
+        } catch (error: FileNotFoundException) {
+            traceIndexStage(IndexTraceStage.DB_WRITE) {
+                dao.softDelete(listOf(entity.id), nowSeconds)
+            }
+            IndexOutcome.Gone
+        } catch (error: SecurityException) {
+            traceIndexStage(IndexTraceStage.DB_WRITE) {
+                dao.setLastError(
+                    entity.id,
+                    error.message ?: OcrFailure.PERMISSION_DENIED.name,
+                )
+                dao.requeue(entity.id)
+            }
+            IndexOutcome.AccessLost
+        } catch (error: CancellationException) {
+            // Cancellation is not a failed attempt. Return this process's active
+            // claim to the queue, then propagate the original cancellation.
+            requeueAfterUnexpectedExit(entity.id)
+            throw error
         } catch (error: Throwable) {
             // An unmodelled exception must not strand this process's claim forever.
-            // requeue() is state-guarded, so this cannot overwrite a committed result.
-            withContext(NonCancellable) {
-                runCatching { dao.requeue(entity.id) }
-            }
+            // requeue() is state-guarded, so it cannot overwrite a committed result.
+            requeueAfterUnexpectedExit(entity.id)
             throw error
+        } finally {
+            bitmap?.takeIf { !it.isRecycled }?.recycle()
+        }
+    }
+
+    private suspend fun persistFailure(
+        entity: ScreenshotEntity,
+        failure: OcrResult.Failure,
+        nowSeconds: Long,
+    ): IndexOutcome = traceIndexStage(IndexTraceStage.DB_WRITE) {
+        val detail = failure.detail ?: failure.cause?.message ?: failure.reason.name
+
+        when (failure.reason) {
+            OcrFailure.FILE_MISSING -> {
+                dao.softDelete(listOf(entity.id), nowSeconds)
+                IndexOutcome.Gone
+            }
+
+            OcrFailure.PERMISSION_DENIED -> {
+                // Access loss is not the item's fault and consumes no retry attempt.
+                // Put the active claim back in the queue.
+                dao.setLastError(entity.id, detail)
+                dao.requeue(entity.id)
+                IndexOutcome.AccessLost
+            }
+
+            OcrFailure.DECODE_FAILED, OcrFailure.UNSUPPORTED -> {
+                dao.markFailed(entity.id, IndexState.SKIPPED, detail)
+                IndexOutcome.Skipped
+            }
+
+            OcrFailure.RECOGNITION_FAILED -> {
+                dao.markFailed(entity.id, IndexState.FAILED, detail)
+                IndexOutcome.Retryable
+            }
+        }
+    }
+
+    private suspend fun requeueAfterUnexpectedExit(id: Long) {
+        withContext(NonCancellable) {
+            runCatching {
+                traceIndexStage(IndexTraceStage.DB_WRITE) {
+                    dao.requeue(id)
+                }
+            }
         }
     }
 
     private companion object {
         const val VISUAL_FALLBACK_MAX_CHARS = 16
+
+        /** Bounds malformed providers and image decoders without changing resolution. */
+        const val DECODE_TIMEOUT_MILLIS = 15_000L
     }
 }
 

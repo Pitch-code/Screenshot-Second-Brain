@@ -1,16 +1,16 @@
 package com.shelfie.core.ocr
 
 import android.graphics.Bitmap
-import android.net.Uri
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.label.ImageLabeling
 import com.google.mlkit.vision.label.defaults.ImageLabelerOptions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -19,18 +19,15 @@ import kotlin.coroutines.resume
 /**
  * On-device image labelling via ML Kit's bundled default model (400+ labels).
  *
- * Bundled, so it ships in the APK and needs no network or Play Services download —
- * the same no-internet guarantee the text recogniser keeps.
+ * Bundled, so it ships in the APK and needs no network or Play Services download,
+ * preserving the app's no-internet guarantee.
  *
- * Runs only as a visual fallback for text-light screenshots, so it reuses the OCR
- * engine's discipline: one image in flight at a time, a hard timeout, and the
- * bitmap always recycled. Any failure returns an empty list — a label miss must
- * never fail the index, since the screenshot is already classified by then.
+ * Runs only as a visual fallback for text-light screenshots. Calls are bounded to
+ * one image at a time and have a hard timeout. The input bitmap remains owned by
+ * the caller; this engine neither decodes nor recycles it.
  */
 @Singleton
-class MlKitImageLabelEngine @Inject constructor(
-    private val bitmapDecoder: BitmapDecoder,
-) : ImageLabelEngine {
+class MlKitImageLabelEngine @Inject constructor() : ImageLabelEngine {
 
     private val labeler by lazy {
         ImageLabeling.getClient(
@@ -43,21 +40,22 @@ class MlKitImageLabelEngine @Inject constructor(
     /** Bounds concurrent labelling to a single image, like the OCR engine. */
     private val permit = Semaphore(permits = 1)
 
-    override suspend fun label(uri: Uri): List<String> = permit.withPermit {
-        var bitmap: Bitmap? = null
+    /** ML Kit listeners otherwise default to the main thread. */
+    private val callbackExecutor = Dispatchers.Default.asExecutor()
+
+    override suspend fun label(bitmap: Bitmap): List<String> = permit.withPermit {
         try {
-            bitmap = withContext(Dispatchers.IO) { bitmapDecoder.decodeDownsampled(uri) }
-                ?: return@withPermit emptyList()
             if (bitmap.width <= 0 || bitmap.height <= 0) return@withPermit emptyList()
             withTimeout(LABEL_TIMEOUT_MILLIS) { labelBitmap(bitmap) }
-        } catch (e: CancellationException) {
-            // Navigating away is not a failure; let it propagate.
-            throw e
-        } catch (e: Throwable) {
-            // Decode, model, timeout or OOM — none should fail the index.
+        } catch (_: TimeoutCancellationException) {
+            // Visual labels are optional; a slow labeler must not cancel OCR success.
             emptyList()
-        } finally {
-            bitmap?.recycle()
+        } catch (e: CancellationException) {
+            // Caller cancellation still propagates through structured concurrency.
+            throw e
+        } catch (_: Throwable) {
+            // Model failures and OOM must not fail an otherwise valid index result.
+            emptyList()
         }
     }
 
@@ -65,11 +63,15 @@ class MlKitImageLabelEngine @Inject constructor(
         suspendCancellableCoroutine { continuation ->
             val image = InputImage.fromBitmap(bitmap, 0)
             labeler.process(image)
-                .addOnSuccessListener { labels ->
+                .addOnSuccessListener(callbackExecutor) { labels ->
                     if (continuation.isActive) continuation.resume(labels.map { it.text })
                 }
-                .addOnFailureListener { if (continuation.isActive) continuation.resume(emptyList()) }
-                .addOnCanceledListener { if (continuation.isActive) continuation.resume(emptyList()) }
+                .addOnFailureListener(callbackExecutor) {
+                    if (continuation.isActive) continuation.resume(emptyList())
+                }
+                .addOnCanceledListener(callbackExecutor) {
+                    if (continuation.isActive) continuation.resume(emptyList())
+                }
         }
 
     private companion object {
