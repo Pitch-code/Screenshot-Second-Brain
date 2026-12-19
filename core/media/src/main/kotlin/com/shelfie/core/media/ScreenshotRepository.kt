@@ -16,6 +16,7 @@ import com.shelfie.core.database.entity.ScreenshotEntity
 import com.shelfie.core.database.entity.newFolderEntity
 import com.shelfie.core.database.entity.toDomain
 import com.shelfie.core.datastore.ShelfiePreferences
+import com.shelfie.core.datastore.StoredRule
 import com.shelfie.core.datastore.UserRuleStore
 import com.shelfie.core.model.Folder
 import com.shelfie.core.model.FolderIcon
@@ -52,6 +53,7 @@ class ScreenshotRepository @Inject constructor(
     private val ruleStore: UserRuleStore,
     private val accessChecker: MediaAccessChecker,
     private val recoveryBarrier: IndexRecoveryBarrier,
+    private val ruleMutationCoordinator: RuleMutationCoordinator,
 ) {
 
     // ------------------------------------------------------------------ paging
@@ -181,23 +183,66 @@ class ScreenshotRepository @Inject constructor(
     }
 
     /**
-     * Creates a rule from the detail sheet's "always sort <keyword> here".
+     * Creates a rule without sweeping the uncategorised backlog.
      *
-     * Captured at the exact moment the user notices a wrong category, which is
-     * the only moment they are motivated to fix it.
+     * Repointing is still reconciled here, not only in [addRuleAndApply], so every
+     * repository entry point keeps rows already owned by the durable id in sync.
      */
-    suspend fun addRule(keyword: String, category: ScreenshotCategory) =
-        ruleStore.add(keyword, category)
+    suspend fun addRule(keyword: String, category: ScreenshotCategory): StoredRule? {
+        val trimmed = keyword.trim()
+        if (trimmed.isEmpty()) return null
+
+        return ruleMutationCoordinator.withRuleLock {
+            addRuleLocked(trimmed, category, applyToBacklog = false)?.rule
+        }
+    }
 
     /**
      * Creates a rule and immediately applies it to the existing NOT_SORTED backlog.
      *
+     * The DataStore edit, any existing-owner refresh, and the backlog assignment all
+     * hold [RuleMutationCoordinator]'s process-wide lock. A tentative index result
+     * cannot commit ownership from an older rule snapshot between those operations.
+     *
      * @return how many already-indexed screenshots the new rule moved out of
-     *   NOT_SORTED. The rule still governs every future scan exactly as before.
+     *   NOT_SORTED. Rows refreshed because an existing rule was repointed are not
+     *   included in this count.
      */
     suspend fun addRuleAndApply(keyword: String, category: ScreenshotCategory): Int {
-        val stored = ruleStore.add(keyword, category) ?: return 0
-        return applyRuleToUnsortedBacklog(toUserRule(stored))
+        val trimmed = keyword.trim()
+        if (trimmed.isEmpty()) return 0
+
+        return ruleMutationCoordinator.withRuleLock {
+            addRuleLocked(trimmed, category, applyToBacklog = true)?.backlogUpdated ?: 0
+        }
+    }
+
+    /** The caller must hold [RuleMutationCoordinator]'s rule lock. */
+    private suspend fun addRuleLocked(
+        keyword: String,
+        category: ScreenshotCategory,
+        applyToBacklog: Boolean,
+    ): RuleAddResult? {
+        val previous = ruleStore.current()
+            .firstOrNull { it.keyword.equals(keyword, ignoreCase = true) }
+        val stored = ruleStore.add(keyword, category) ?: return null
+
+        if (previous?.id == stored.id && previous.category != stored.category) {
+            // Update the visible category immediately, then queue OCR-derived values
+            // for refresh. The ownership predicate in Room keeps MANUAL rows safe.
+            dao.repointRuleAndRequeue(
+                ruleId = stored.id,
+                category = stored.category,
+                classifierVersion = ScreenshotClassifier.VERSION,
+            )
+        }
+
+        val backlogUpdated = if (applyToBacklog) {
+            applyRuleToUnsortedBacklogLocked(toUserRule(stored))
+        } else {
+            0
+        }
+        return RuleAddResult(stored, backlogUpdated)
     }
 
     /**
@@ -208,16 +253,14 @@ class ScreenshotRepository @Inject constructor(
      * stayed that way, so the fix looked like it had barely worked. This sweeps the
      * existing NOT_SORTED backlog and moves every row the rule matches.
      *
-     * Deliberately scoped to NOT_SORTED. A rule is the user's firm instruction, but
-     * replaying it across the whole library could overwrite a category the scorer got
-     * right or the user set by hand. Confined to the uncategorised bucket it can only
-     * fill a gap, never clobber an existing decision.
+     * Deliberately scoped to live, unfiled NOT_SORTED rows. A rule is the user's firm
+     * instruction, but replaying it across the whole library could overwrite a category
+     * or folder the user chose directly. The DAO repeats both ownership predicates at
+     * update time, closing the gap between discovery and assignment.
      *
-     * Matching is delegated to [UserRule.selectMatchingIds] on each row's own text, so
-     * a row moved here is exactly one a future scan would also have matched — the two
-     * paths cannot disagree.
+     * The caller must hold [RuleMutationCoordinator]'s rule lock.
      */
-    suspend fun applyRuleToUnsortedBacklog(rule: UserRule): Int {
+    private suspend fun applyRuleToUnsortedBacklogLocked(rule: UserRule): Int {
         if (!rule.enabled || rule.keyword.isBlank()) return 0
         val rows = dao.idTextForCategory(ScreenshotCategory.NOT_SORTED).map { it.id to it.text }
         val matchingIds = rule.selectMatchingIds(rows)
@@ -239,20 +282,26 @@ class ScreenshotRepository @Inject constructor(
      * Removes a rule after releasing only rows that it owns back to the automatic
      * queue. Database-first ordering avoids permanently orphaning owned rows if the
      * preference write fails; the surviving rule can safely classify them again.
+     * Both writes hold the same lock used by final USER_RULE index commits.
      */
-    suspend fun removeRule(id: Long): Int {
+    suspend fun removeRule(id: Long): Int = ruleMutationCoordinator.withRuleLock {
         val requeued = dao.clearRuleAndRequeue(id)
         ruleStore.remove(id)
-        return requeued
+        requeued
     }
 
     suspend fun currentRules(): List<UserRule> = ruleStore.current().map(::toUserRule)
 
-    private fun toUserRule(rule: com.shelfie.core.datastore.StoredRule) = UserRule(
+    private fun toUserRule(rule: StoredRule) = UserRule(
         id = rule.id,
         keyword = rule.keyword,
         category = rule.category,
         enabled = rule.enabled,
+    )
+
+    private data class RuleAddResult(
+        val rule: StoredRule,
+        val backlogUpdated: Int,
     )
 
     // ------------------------------------------------------------------ export

@@ -126,7 +126,7 @@ ML Kit GenAI runs on Gemini Nano via AICore, which exists only on higher-end har
 
 Therefore:
 - **Core classifier = regex + weighted keyword scoring over OCR text, in `:core:classify`.** Pure Kotlin, deterministic, instant, works on every device, unit-testable.
-- **User rules layer on top**, and always win over built-in detectors.
+- **User rules layer on top**, and always win over built-in detectors. Rule IDs come from a persisted monotonic cursor, and `:core:media` serialises DataStore rule mutations with Room ownership updates. A batch may classify from one cached snapshot, but every tentative rule-owned result re-reads the latest rules under that guard before it commits; non-rule results avoid the extra DataStore read.
 - **GenAI tier is strictly additive**, behind a capability check, feature-flagged off by default:
   - natural-language search
   - one-line summaries for long screenshots

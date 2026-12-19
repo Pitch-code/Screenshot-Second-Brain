@@ -142,20 +142,21 @@ class IndexQueueCorrectnessTest {
         val id = dao.insertDiscovered(original)
         dao.putText(ScreenshotTextEntity(screenshotId = id, text = "stale OCR"))
 
-        val refreshedId = dao.reactivatePicker(
-            original.copy(
-                uri = "/new/local.jpg",
-                displayName = "New.jpg",
-                dateAdded = 1_800_000_000L,
-                sizeBytes = 200,
-                width = 200,
-                height = 400,
-                localThumbnailPath = "/new/local.jpg",
+        val refreshed = checkNotNull(
+            dao.reactivatePicker(
+                original.copy(
+                    uri = "/new/local.jpg",
+                    displayName = "New.jpg",
+                    dateAdded = 1_800_000_000L,
+                    sizeBytes = 200,
+                    width = 200,
+                    height = 400,
+                    localThumbnailPath = "/new/local.jpg",
+                ),
             ),
         )
 
-        assertThat(refreshedId).isEqualTo(id)
-        val refreshed = row(id)
+        assertThat(refreshed.id).isEqualTo(id)
         assertThat(refreshed.indexState).isEqualTo(IndexState.PENDING)
         assertThat(refreshed.attemptCount).isEqualTo(0)
         assertThat(refreshed.isDeleted).isFalse()
@@ -165,6 +166,9 @@ class IndexQueueCorrectnessTest {
         assertThat(refreshed.blurScore).isNull()
         assertThat(refreshed.indexedAt).isNull()
         assertThat(refreshed.category).isEqualTo(ScreenshotCategory.PRODUCTS)
+        assertThat(refreshed.categorySource).isEqualTo(CategorySource.MANUAL)
+        assertThat(refreshed.categoryConfidence).isEqualTo(1f)
+        assertThat(refreshed.matchedRuleId).isNull()
         assertThat(refreshed.uri).isEqualTo("/new/local.jpg")
         assertThat(dao.textFor(id)).isNull()
         assertThat(dao.claimForIndexing(id)).isEqualTo(1)

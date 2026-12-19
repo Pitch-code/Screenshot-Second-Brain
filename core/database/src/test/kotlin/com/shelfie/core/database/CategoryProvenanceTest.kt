@@ -159,10 +159,14 @@ class CategoryProvenanceTest {
             categorySource = CategorySource.MANUAL,
             confidence = 1f,
         )
+        val filedUnsorted = insert(
+            state = IndexState.INDEXED,
+            folderId = 12,
+        )
         val otherRule = insert(state = IndexState.INDEXED)
 
         val assigned = dao.setCategoryForRule(
-            ids = listOf(first, second, manual),
+            ids = listOf(first, second, manual, filedUnsorted),
             category = ScreenshotCategory.PRODUCTS,
             ruleId = 42,
             classifierVersion = 1,
@@ -181,6 +185,10 @@ class CategoryProvenanceTest {
         assertThat(row(first).classifierVersion).isEqualTo(1)
         assertThat(row(second).matchedRuleId).isEqualTo(42)
         assertThat(row(manual).categorySource).isEqualTo(CategorySource.MANUAL)
+        val stillFiled = row(filedUnsorted)
+        assertThat(stillFiled.category).isEqualTo(ScreenshotCategory.NOT_SORTED)
+        assertThat(stillFiled.categorySource).isEqualTo(CategorySource.UNSORTED)
+        assertThat(stillFiled.folderId).isEqualTo(12)
 
         // A direct move wins even before the rule is removed.
         dao.setCategory(second, ScreenshotCategory.DOCUMENTS)
@@ -202,6 +210,59 @@ class CategoryProvenanceTest {
         assertThat(row(manual).categorySource).isEqualTo(CategorySource.MANUAL)
         assertThat(row(otherRule).categorySource).isEqualTo(CategorySource.USER_RULE)
         assertThat(row(otherRule).matchedRuleId).isEqualTo(99)
+    }
+
+    @Test
+    fun `rule repoint refreshes owned rows and protects manual rows`() = runTest {
+        val owned = insert(
+            state = IndexState.INDEXED,
+            category = ScreenshotCategory.DOCUMENTS,
+            categorySource = CategorySource.USER_RULE,
+            confidence = 1f,
+            matchedRuleId = 42,
+            classifierVersion = 1,
+            primaryValue = "old document value",
+            primaryAction = ScreenshotAction.COPY_TEXT,
+            folderId = 7,
+        )
+        val manual = insert(
+            state = IndexState.INDEXED,
+            category = ScreenshotCategory.DOCUMENTS,
+            categorySource = CategorySource.MANUAL,
+            confidence = 1f,
+            // Deliberately malformed legacy evidence: source remains authoritative.
+            matchedRuleId = 42,
+            primaryValue = "manual value",
+        )
+        val otherRule = insert(
+            state = IndexState.INDEXED,
+            category = ScreenshotCategory.TICKETS,
+            categorySource = CategorySource.USER_RULE,
+            confidence = 1f,
+            matchedRuleId = 99,
+        )
+
+        val refreshed = dao.repointRuleAndRequeue(
+            ruleId = 42,
+            category = ScreenshotCategory.PAYMENTS,
+            classifierVersion = 1,
+        )
+
+        assertThat(refreshed).isEqualTo(1)
+        val repointed = row(owned)
+        assertThat(repointed.category).isEqualTo(ScreenshotCategory.PAYMENTS)
+        assertThat(repointed.categorySource).isEqualTo(CategorySource.USER_RULE)
+        assertThat(repointed.matchedRuleId).isEqualTo(42)
+        assertThat(repointed.indexState).isEqualTo(IndexState.PENDING)
+        assertThat(repointed.attemptCount).isEqualTo(0)
+        assertThat(repointed.primaryValue).isNull()
+        assertThat(repointed.primaryAction).isNull()
+        assertThat(repointed.folderId).isEqualTo(7)
+
+        assertThat(row(manual).category).isEqualTo(ScreenshotCategory.DOCUMENTS)
+        assertThat(row(manual).categorySource).isEqualTo(CategorySource.MANUAL)
+        assertThat(row(manual).primaryValue).isEqualTo("manual value")
+        assertThat(row(otherRule).category).isEqualTo(ScreenshotCategory.TICKETS)
     }
 
     private suspend fun insert(

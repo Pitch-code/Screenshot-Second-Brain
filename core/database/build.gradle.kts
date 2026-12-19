@@ -13,6 +13,10 @@ android {
         // Robolectric needs the merged manifest and resources on the test classpath.
         unitTests.isIncludeAndroidResources = true
     }
+    sourceSets {
+        // MigrationTestHelper reads the committed Room schemas through test assets.
+        getByName("test").assets.directories.add("$projectDir/schemas")
+    }
 }
 
 dependencies {

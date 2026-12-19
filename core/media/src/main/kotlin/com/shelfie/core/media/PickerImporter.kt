@@ -39,8 +39,9 @@ class PickerImporter @Inject constructor(
      * Imports and indexes [uris]. Returns how many were successfully added.
      *
      * Copies are created sequentially and only their small database entities are
-     * retained. The coordinator then indexes the batch sequentially under the same
-     * lock and with one user-rule read.
+     * retained. The coordinator then indexes the batch sequentially under its queue
+     * lock. Ordinary classifications share one rule snapshot; tentative rule-owned
+     * results perform a final guarded read before committing.
      */
     suspend fun import(uris: List<Uri>): Int = withContext(Dispatchers.IO) {
         if (uris.isEmpty()) return@withContext 0
@@ -64,11 +65,12 @@ class PickerImporter @Inject constructor(
                     continue
                 }
 
-                val id = if (rowId > 0L) {
-                    rowId
+                val candidate = if (rowId > 0L) {
+                    entity.copy(id = rowId)
                 } else {
                     // Re-picking is an explicit request to use these bytes again.
-                    // Reactivation restores visibility/retries and clears stale FTS.
+                    // Reactivation restores visibility/retries, clears stale FTS,
+                    // and returns the retained category ownership from Room.
                     try {
                         dao.reactivatePicker(entity) ?: continue
                     } catch (error: CancellationException) {
@@ -78,7 +80,7 @@ class PickerImporter @Inject constructor(
                     }
                 }
 
-                candidates += entity.copy(id = id)
+                candidates += candidate
                 imported++
             }
             candidates

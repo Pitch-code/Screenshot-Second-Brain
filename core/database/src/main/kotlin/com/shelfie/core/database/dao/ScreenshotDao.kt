@@ -42,6 +42,9 @@ interface ScreenshotDao {
     @Query("SELECT id FROM screenshots WHERE media_store_id = :mediaStoreId LIMIT 1")
     suspend fun idForMediaStoreId(mediaStoreId: Long): Long?
 
+    @Query("SELECT * FROM screenshots WHERE id = :id LIMIT 1")
+    suspend fun entityById(id: Long): ScreenshotEntity?
+
     /**
      * Refreshes the durable local copy and makes an explicit picker re-import
      * visible and eligible for a fresh indexing attempt. Folder/category choices
@@ -86,9 +89,12 @@ interface ScreenshotDao {
      * OCR text derived from the previous bytes before the row is reprocessed.
      * User folder/category choices and their provenance are retained until the new
      * result is committed; MANUAL ownership remains protected during that commit.
+     *
+     * Returns the row as persisted after refresh. Callers must index this entity,
+     * rather than the newly built picker entity whose category fields are defaults.
      */
     @Transaction
-    suspend fun reactivatePicker(screenshot: ScreenshotEntity): Long? {
+    suspend fun reactivatePicker(screenshot: ScreenshotEntity): ScreenshotEntity? {
         val id = idForMediaStoreId(screenshot.mediaStoreId) ?: return null
         val updated = refreshPickerMetadata(
             mediaStoreId = screenshot.mediaStoreId,
@@ -102,7 +108,7 @@ interface ScreenshotDao {
         )
         if (updated != 1) return null
         deleteTextFor(listOf(id))
-        return id
+        return entityById(id)
     }
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -690,8 +696,9 @@ interface ScreenshotDao {
     suspend fun setCategoryForIds(ids: List<Long>, category: ScreenshotCategory)
 
     /**
-     * Assigns unowned NOT_SORTED rows to a user rule without making them MANUAL.
-     * The ownership predicate closes the race with a direct user move.
+     * Assigns unowned, unfiled NOT_SORTED rows to a user rule without making them
+     * MANUAL. Both predicates are repeated in the UPDATE because either ownership
+     * can change after backlog discovery. Folder ownership is never written here.
      */
     @Query(
         """
@@ -702,17 +709,45 @@ interface ScreenshotDao {
             matched_rule_id = :ruleId,
             classifier_version = :classifierVersion,
             category_score = 0,
-            category_margin = 0,
-            folder_id = NULL
+            category_margin = 0
         WHERE id IN (:ids)
           AND category = 'NOT_SORTED'
           AND category_source = 'UNSORTED'
+          AND folder_id IS NULL
         """,
     )
     suspend fun setCategoryForRule(
         ids: List<Long>,
         category: ScreenshotCategory,
         ruleId: Long,
+        classifierVersion: Int,
+    ): Int
+
+    /**
+     * Moves rows owned by a repointed rule to its new category immediately and
+     * queues them to refresh category-specific values and actions. MANUAL rows are
+     * protected by the ownership predicate, even if malformed legacy data happens
+     * to retain the same matched rule id.
+     */
+    @Query(
+        """
+        UPDATE screenshots
+        SET index_state = 'PENDING',
+            attempt_count = 0,
+            category = :category,
+            category_confidence = 1.0,
+            classifier_version = :classifierVersion,
+            category_score = 0,
+            category_margin = 0,
+            primary_value = NULL,
+            primary_action = NULL
+        WHERE category_source = 'USER_RULE'
+          AND matched_rule_id = :ruleId
+        """,
+    )
+    suspend fun repointRuleAndRequeue(
+        ruleId: Long,
+        category: ScreenshotCategory,
         classifierVersion: Int,
     ): Int
 

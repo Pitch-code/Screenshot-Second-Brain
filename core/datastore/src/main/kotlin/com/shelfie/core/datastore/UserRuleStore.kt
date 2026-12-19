@@ -3,6 +3,7 @@ package com.shelfie.core.datastore
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.shelfie.core.model.ScreenshotCategory
 import kotlinx.coroutines.flow.Flow
@@ -42,10 +43,30 @@ class UserRuleStore @Inject constructor(
         dataStore.edit { prefs ->
             val existing = RuleCodec.decodeAll(prefs[KEY_RULES].orEmpty())
 
+            // A separate allocation cursor is durable even when the highest live
+            // rule is deleted. Installs upgrading from the old format have no cursor,
+            // so initialise it above every id already present. maxOf also repairs a
+            // corrupt or downgraded cursor that trails the live rules.
+            val upgradeNextId = nextIdAfter(existing.maxOfOrNull { it.id } ?: 0L)
+            val nextId = maxOf(
+                prefs[KEY_NEXT_RULE_ID] ?: upgradeNextId,
+                upgradeNextId,
+                FIRST_RULE_ID,
+            )
+
             // Re-pointing an existing keyword updates that same durable rule id.
             // Rows already owned by it must not become orphaned under a new id.
             val duplicate = existing.firstOrNull { it.keyword.equals(trimmed, true) }
-            val id = duplicate?.id ?: ((existing.maxOfOrNull { it.id } ?: 0L) + 1L)
+            val id = duplicate?.id ?: nextId.also { allocatedId ->
+                check(allocatedId < Long.MAX_VALUE) { "User rule id space exhausted" }
+                prefs[KEY_NEXT_RULE_ID] = allocatedId + 1L
+            }
+            if (duplicate != null) {
+                // Persist the upgrade fallback even when this edit only repoints an
+                // existing rule, so a later deletion still cannot lower the cursor.
+                prefs[KEY_NEXT_RULE_ID] = nextId
+            }
+
             val updatedRule = StoredRule(id, trimmed, category)
             val withoutDuplicate = existing.filterNot { it.keyword.equals(trimmed, true) }
 
@@ -57,9 +78,17 @@ class UserRuleStore @Inject constructor(
 
     suspend fun remove(id: Long) {
         dataStore.edit { prefs ->
-            val remaining = RuleCodec.decodeAll(prefs[KEY_RULES].orEmpty())
-                .filterNot { it.id == id }
-            prefs[KEY_RULES] = RuleCodec.encodeAll(remaining)
+            val existing = RuleCodec.decodeAll(prefs[KEY_RULES].orEmpty())
+            // An upgraded install may delete its highest legacy id before adding a
+            // new rule. Capture the pre-delete maximum now; deriving it after the
+            // deletion would make that id reusable.
+            val upgradeNextId = nextIdAfter(existing.maxOfOrNull { it.id } ?: 0L)
+            prefs[KEY_NEXT_RULE_ID] = maxOf(
+                prefs[KEY_NEXT_RULE_ID] ?: upgradeNextId,
+                upgradeNextId,
+                FIRST_RULE_ID,
+            )
+            prefs[KEY_RULES] = RuleCodec.encodeAll(existing.filterNot { it.id == id })
         }
     }
 
@@ -70,8 +99,16 @@ class UserRuleStore @Inject constructor(
 
     suspend fun current(): List<StoredRule> = rules.first()
 
+    private fun nextIdAfter(currentMax: Long): Long = when {
+        currentMax < FIRST_RULE_ID -> FIRST_RULE_ID
+        currentMax == Long.MAX_VALUE -> Long.MAX_VALUE
+        else -> currentMax + 1L
+    }
+
     private companion object {
+        const val FIRST_RULE_ID = 1L
         val KEY_RULES = stringPreferencesKey("user_rules_v1")
+        val KEY_NEXT_RULE_ID = longPreferencesKey("user_rules_next_id_v1")
     }
 }
 
