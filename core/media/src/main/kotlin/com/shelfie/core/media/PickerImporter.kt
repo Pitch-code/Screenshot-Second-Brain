@@ -8,6 +8,7 @@ import com.shelfie.core.database.entity.ScreenshotEntity
 import com.shelfie.core.model.ScreenshotSource
 import com.shelfie.core.ocr.BitmapDecoder
 import com.shelfie.core.ocr.ThumbnailStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
@@ -44,31 +45,43 @@ class PickerImporter @Inject constructor(
     suspend fun import(uris: List<Uri>): Int = withContext(Dispatchers.IO) {
         if (uris.isEmpty()) return@withContext 0
 
-        val candidates = mutableListOf<ScreenshotEntity>()
         var imported = 0
+        coordinator.prepareAndIndexCandidates {
+            val candidates = mutableListOf<ScreenshotEntity>()
 
-        for (uri in uris) {
-            val entity = buildEntity(uri) ?: continue
+            // Copying and row reactivation deliberately happen inside the same
+            // coordinator lock as OCR. An older owner must finish before these
+            // bytes are replaced, and the refreshed row is indexed before another
+            // consumer can claim it.
+            for (uri in uris) {
+                val entity = buildEntity(uri) ?: continue
 
-            val rowId = runCatching { dao.insertDiscovered(entity) }.getOrNull() ?: continue
+                val rowId = try {
+                    dao.insertDiscovered(entity)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: Throwable) {
+                    continue
+                }
 
-            val id = if (rowId > 0L) {
-                rowId
-            } else {
-                // Re-picking is an explicit request to use these bytes again. Make
-                // a deleted/failed/held row visible and PENDING, clear stale FTS
-                // text, but retain user folder/category choices.
-                runCatching { dao.reactivatePicker(entity) }.getOrNull() ?: continue
+                val id = if (rowId > 0L) {
+                    rowId
+                } else {
+                    // Re-picking is an explicit request to use these bytes again.
+                    // Reactivation restores visibility/retries and clears stale FTS.
+                    try {
+                        dao.reactivatePicker(entity) ?: continue
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (_: Throwable) {
+                        continue
+                    }
+                }
+
+                candidates += entity.copy(id = id)
+                imported++
             }
-
-            candidates += entity.copy(id = id)
-            imported++
-        }
-
-        // Use the imported entities directly, but process them under the same
-        // coordinator lock and quota gate as every queue-driven path.
-        if (candidates.isNotEmpty()) {
-            coordinator.indexCandidates(candidates)
+            candidates
         }
         imported
     }

@@ -51,17 +51,18 @@ class IndexCoordinator @Inject constructor(
     }
 
     /**
-     * Processes known candidates through the same lock and quota gate as the queue.
+     * Runs candidate preparation and processing under the same exclusive lock.
      *
-     * Picker imports use this overload so the images the user just selected are
-     * considered directly instead of hoping they happen to fall inside a generic
-     * queue page. The atomic database claim still rejects stale or ineligible rows.
+     * Picker imports use this because replacing a durable local image and resetting
+     * its database row must not race an older owner still reading the previous
+     * bytes. Preparation finishes first, then the resulting candidates are claimed
+     * and processed before another queue consumer can enter.
      */
-    suspend fun indexCandidates(
-        candidates: List<ScreenshotEntity>,
+    suspend fun prepareAndIndexCandidates(
+        prepare: suspend () -> List<ScreenshotEntity>,
         reportProgress: suspend (done: Int, total: Int) -> Unit = { _, _ -> },
     ): IndexBatchResult = mutex.withLock {
-        processLocked(candidates, reportProgress)
+        processLocked(prepare(), reportProgress)
     }
 
     /** The caller must hold [mutex]. */

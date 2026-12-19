@@ -29,6 +29,7 @@
     <string name="settings_folders_large_warning">Large folder — reading it will take a while and is mostly photos.</string>
     <string name="settings_folders_manage">Choose folders</string>
     <string name="settings_folders_saved">Saved. Shelfie is reading the folders you chose.</string>
+    <string name="settings_folders_schedule_failed">Folders saved, but reading could not start. Reopen Shelfie or tap Refresh.</string>
     <plurals name="settings_folders_chosen">
         <item quantity="one">%d folder chosen</item>
         <item quantity="other">%d folders chosen</item>
@@ -84,6 +85,7 @@
         <item quantity="other">Unlocked. Re-indexing %d older screenshots.</item>
     </plurals>
     <string name="settings_purchase_pending">Payment pending. The unlock applies once it clears.</string>
+    <string name="settings_index_schedule_failed">Unlocked, but reading could not start. Reopen Shelfie or tap Refresh.</string>
 
     <!-- Access -->
     <string name="settings_access_full">All screenshots</string>

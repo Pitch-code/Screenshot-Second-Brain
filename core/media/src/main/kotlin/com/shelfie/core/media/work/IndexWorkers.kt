@@ -65,6 +65,8 @@ class IndexWorker @AssistedInject constructor(
                     return try {
                         scheduler.scheduleContinuation()
                         Result.success()
+                    } catch (error: CancellationException) {
+                        throw error
                     } catch (_: Throwable) {
                         // Enqueueing failed, rather than ordinary pagination. A
                         // retry is appropriate because no continuation now exists.
@@ -98,6 +100,8 @@ class RecentIndexWorker @AssistedInject constructor(
         return try {
             scheduler.scheduleIndex()
             Result.success()
+        } catch (error: CancellationException) {
+            throw error
         } catch (_: Throwable) {
             Result.retry()
         }
@@ -126,6 +130,8 @@ class BacklogIndexWorker @AssistedInject constructor(
         return try {
             scheduler.scheduleIndex()
             Result.success()
+        } catch (error: CancellationException) {
+            throw error
         } catch (_: Throwable) {
             Result.retry()
         }
