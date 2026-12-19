@@ -17,10 +17,10 @@ import javax.inject.Singleton
  * that crashes on it. A 1440p screenshot decoded at ARGB_8888 is roughly 11MB;
  * a handful in flight will OOM a budget device. So:
  *
- *  1. Read bounds only first — never decode full size to find out how big it is.
+ *  1. Use trusted source dimensions when available; otherwise read bounds only.
  *  2. Downsample during decode via inSampleSize.
  *  3. Use RGB_565, halving bytes per pixel. OCR does not need alpha.
- *  4. Recycle immediately after use (the caller's responsibility).
+ *  4. Transfer bitmap ownership to the caller, which recycles it after use.
  */
 @Singleton
 class BitmapDecoder @Inject constructor(
@@ -30,12 +30,24 @@ class BitmapDecoder @Inject constructor(
     /**
      * Decodes [uri] downsampled so its longest edge is near [TARGET_LONGEST_EDGE].
      *
-     * Returns null when the image cannot be decoded. The caller must
-     * [Bitmap.recycle] the result as soon as it is finished with it.
+     * [trustedDimensions] avoids a bounds-only stream open when the dimensions are
+     * known to describe the exact bytes at [uri]. Invalid dimensions fall back to
+     * reading the image bounds. Callers must not pass original dimensions for a URI
+     * that points at a downscaled copy.
+     *
+     * Returns null when the image cannot be decoded. The caller owns the returned
+     * bitmap and must [Bitmap.recycle] it after every consumer has finished.
      */
-    fun decodeDownsampled(uri: Uri): Bitmap? {
-        val (width, height) = readBounds(uri) ?: return null
-        if (width <= 0 || height <= 0) return null
+    fun decodeDownsampled(
+        uri: Uri,
+        trustedDimensions: Pair<Int, Int>? = null,
+    ): Bitmap? {
+        val (width, height) = trustedDimensions
+            ?.takeIf { (trustedWidth, trustedHeight) ->
+                trustedWidth > 0 && trustedHeight > 0
+            }
+            ?: readBounds(uri)
+            ?: return null
 
         val options = BitmapFactory.Options().apply {
             inSampleSize = Companion.calculateInSampleSize(width, height)
@@ -43,23 +55,6 @@ class BitmapDecoder @Inject constructor(
             inPreferredConfig = Bitmap.Config.RGB_565
         }
 
-        return decodeWith(uri, options)
-    }
-
-    /**
-     * Decodes a very small copy for quality analysis.
-     *
-     * Duplicate hashing and blur measurement work on a tiny grid, so decoding at
-     * ~64px keeps this almost free even across thousands of screenshots.
-     */
-    fun decodeForAnalysis(uri: Uri, targetEdge: Int = ANALYSIS_EDGE): Bitmap? {
-        val (width, height) = readBounds(uri) ?: return null
-        if (width <= 0 || height <= 0) return null
-
-        val options = BitmapFactory.Options().apply {
-            inSampleSize = Companion.calculateInSampleSize(width, height, targetEdge)
-            inPreferredConfig = Bitmap.Config.RGB_565
-        }
         return decodeWith(uri, options)
     }
 

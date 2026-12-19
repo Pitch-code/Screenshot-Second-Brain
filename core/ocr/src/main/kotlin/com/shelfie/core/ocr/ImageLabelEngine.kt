@@ -1,16 +1,15 @@
 package com.shelfie.core.ocr
 
-import android.net.Uri
+import android.graphics.Bitmap
 
 /**
- * Labels the visual content of an image — "Dog", "Car", "Food", "Mountain".
+ * Labels the visual content of a caller-owned [Bitmap].
  *
- * A fallback for screenshots with little or no text, so actual pictures (saved
- * photos, memes-without-caption, a snap of a car) can still be sorted when there
- * are no words to read. Kept separate from [TextRecognitionEngine] because it runs
- * a different model and only on the small slice of screenshots that OCR left empty.
+ * Implementations must neither decode nor recycle the bitmap. This fallback runs
+ * only for the small slice of screenshots that OCR leaves text-light, and it reuses
+ * the indexing pipeline's decode.
  */
 interface ImageLabelEngine {
     /** Detected labels, highest-confidence first. Empty on any failure. */
-    suspend fun label(uri: Uri): List<String>
+    suspend fun label(bitmap: Bitmap): List<String>
 }

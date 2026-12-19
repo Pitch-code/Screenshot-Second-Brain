@@ -1,14 +1,17 @@
 package com.shelfie.core.ocr
 
-import android.net.Uri
+import android.graphics.Bitmap
 
 /**
- * Reads the text in an image.
+ * Reads text from a caller-owned [Bitmap].
+ *
+ * Implementations must neither decode nor recycle the bitmap. Keeping ownership
+ * with the indexing pipeline lets OCR, visual labelling, and quality analysis all
+ * reuse the same pixels.
  *
  * An interface so the pipeline can be tested without ML Kit, and so a different
- * recogniser (Devanagari, or an on-device GenAI describer for image-only
- * screenshots) can be dropped in later without touching callers.
+ * recogniser can be dropped in later without touching callers.
  */
 interface TextRecognitionEngine {
-    suspend fun recognize(uri: Uri): OcrResult
+    suspend fun recognize(bitmap: Bitmap): OcrResult
 }

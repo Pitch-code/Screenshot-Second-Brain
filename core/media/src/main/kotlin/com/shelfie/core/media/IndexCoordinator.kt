@@ -26,10 +26,7 @@ class IndexCoordinator @Inject constructor(
     private val mutex = Mutex()
 
     /** Selects and processes up to [limit] eligible queue rows. */
-    suspend fun drain(
-        limit: Int,
-        reportProgress: suspend (done: Int, total: Int) -> Unit = { _, _ -> },
-    ): IndexBatchResult {
+    suspend fun drain(limit: Int): IndexBatchResult {
         require(limit > 0) { "limit must be positive" }
 
         return mutex.withLock {
@@ -46,7 +43,7 @@ class IndexCoordinator @Inject constructor(
                 )
             }
 
-            processLocked(candidates, reportProgress)
+            processLocked(candidates)
         }
     }
 
@@ -60,15 +57,13 @@ class IndexCoordinator @Inject constructor(
      */
     suspend fun prepareAndIndexCandidates(
         prepare: suspend () -> List<ScreenshotEntity>,
-        reportProgress: suspend (done: Int, total: Int) -> Unit = { _, _ -> },
     ): IndexBatchResult = mutex.withLock {
-        processLocked(prepare(), reportProgress)
+        processLocked(prepare())
     }
 
     /** The caller must hold [mutex]. */
     private suspend fun processLocked(
         candidates: List<ScreenshotEntity>,
-        reportProgress: suspend (done: Int, total: Int) -> Unit,
     ): IndexBatchResult {
         if (candidates.isEmpty()) {
             return finishLocked(
@@ -93,7 +88,6 @@ class IndexCoordinator @Inject constructor(
         }
 
         if (!unexpectedFailure) {
-            var processed = 0
             for (entity in candidates) {
                 try {
                     // A failed quota check must stop the batch rather than default
@@ -116,17 +110,6 @@ class IndexCoordinator @Inject constructor(
                     throw error
                 } catch (error: Throwable) {
                     recordItemFailure(entity.id, error)
-                    unexpectedFailure = true
-                    break
-                }
-
-                processed++
-                try {
-                    reportProgress(processed, candidates.size)
-                } catch (error: CancellationException) {
-                    throw error
-                } catch (error: Throwable) {
-                    recordGlobalFailure("Index progress update failed", error)
                     unexpectedFailure = true
                     break
                 }

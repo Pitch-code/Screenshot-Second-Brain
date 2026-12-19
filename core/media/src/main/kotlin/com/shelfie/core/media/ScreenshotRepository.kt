@@ -29,7 +29,6 @@ import com.shelfie.core.model.SearchQuery
 import com.shelfie.core.model.ShelfFilter
 import com.shelfie.core.model.ShelfSortOrder
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import javax.inject.Inject
@@ -270,16 +269,12 @@ class ScreenshotRepository @Inject constructor(
 
     // ---------------------------------------------------------------- progress
 
-    fun observeProgress(): Flow<IndexProgress> = combine(
-        dao.observeTotalCount(),
-        dao.observeIndexedCount(),
-        dao.observeOutstandingCount(),
-    ) { total, indexed, outstanding ->
+    fun observeProgress(): Flow<IndexProgress> = dao.observeProgressCounts().map { counts ->
         IndexProgress(
-            indexed = indexed,
-            total = total,
-            outstanding = outstanding,
-            tier = if (outstanding <= 0) IndexTier.IDLE else IndexTier.BACKLOG,
+            indexed = counts.indexedCount,
+            total = counts.total,
+            outstanding = counts.outstanding,
+            tier = if (counts.outstanding <= 0) IndexTier.IDLE else IndexTier.BACKLOG,
         )
     }
 

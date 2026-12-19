@@ -13,6 +13,7 @@ import com.shelfie.core.database.entity.FolderEntity
 import com.shelfie.core.database.entity.ScreenshotEntity
 import com.shelfie.core.database.entity.ScreenshotTextEntity
 import com.shelfie.core.model.IndexState
+import com.shelfie.core.model.ScreenshotAction
 import com.shelfie.core.model.ScreenshotCategory
 import com.shelfie.core.model.ShelfFilter
 import com.shelfie.core.model.ShelfSortOrder
@@ -107,8 +108,9 @@ interface ScreenshotDao {
     suspend fun putText(text: ScreenshotTextEntity)
 
     /**
-     * Persist an indexing result atomically, so a process death mid-write can
-     * never leave a row marked INDEXED with no searchable text.
+     * Persists searchable text, classification, action, and quality in one
+     * transaction. Process death cannot expose text without its row metadata or
+     * mark a row indexed before its text exists.
      */
     @Transaction
     suspend fun saveIndexResult(
@@ -117,6 +119,9 @@ interface ScreenshotDao {
         category: ScreenshotCategory,
         confidence: Float,
         primaryValue: String?,
+        primaryAction: ScreenshotAction?,
+        perceptualHash: String?,
+        blurScore: Float?,
         indexedAt: Long,
     ) {
         putText(ScreenshotTextEntity(screenshotId = screenshotId, text = text))
@@ -125,6 +130,9 @@ interface ScreenshotDao {
             category = category,
             confidence = confidence,
             primaryValue = primaryValue,
+            primaryAction = primaryAction,
+            perceptualHash = perceptualHash,
+            blurScore = blurScore,
             indexedAt = indexedAt,
         )
     }
@@ -164,6 +172,11 @@ interface ScreenshotDao {
             category = :category,
             category_confidence = :confidence,
             primary_value = :primaryValue,
+            primary_action = :primaryAction,
+            -- Quality is best-effort. A transient analyzer failure during a reindex
+            -- must not erase a previously valid cleanup signal for unchanged bytes.
+            perceptual_hash = COALESCE(:perceptualHash, perceptual_hash),
+            blur_score = COALESCE(:blurScore, blur_score),
             indexed_at = :indexedAt,
             -- Clears any error from an earlier attempt. Without this a screenshot
             -- that failed once and then succeeded kept its stale error forever,
@@ -177,6 +190,9 @@ interface ScreenshotDao {
         category: ScreenshotCategory,
         confidence: Float,
         primaryValue: String?,
+        primaryAction: ScreenshotAction?,
+        perceptualHash: String?,
+        blurScore: Float?,
         indexedAt: Long,
     )
 
@@ -308,15 +324,6 @@ interface ScreenshotDao {
     )
     suspend fun setCategory(id: Long, category: ScreenshotCategory)
 
-    @Query(
-        """
-        UPDATE screenshots
-        SET perceptual_hash = :hash, blur_score = :blurScore
-        WHERE id = :id
-        """,
-    )
-    suspend fun setQuality(id: Long, hash: String?, blurScore: Float?)
-
     @Query("UPDATE screenshots SET is_deleted = 1, deleted_at = :deletedAt WHERE id IN (:ids)")
     suspend fun softDelete(ids: List<Long>, deletedAt: Long)
 
@@ -441,6 +448,28 @@ interface ScreenshotDao {
         limit: Int,
         maxAttempts: Int = MAX_INDEX_ATTEMPTS,
     ): List<ScreenshotEntity>
+
+    /**
+     * All shelf progress counts from one table snapshot and one invalidation flow.
+     * The outstanding predicate must stay identical to [observeOutstandingCount].
+     */
+    @Query(
+        """
+        SELECT
+            (SELECT COUNT(*) FROM screenshots WHERE is_deleted = 0) AS total,
+            (SELECT COUNT(*) FROM screenshots
+             WHERE is_deleted = 0 AND index_state = 'INDEXED') AS indexedCount,
+            (SELECT COUNT(*) FROM screenshots
+             WHERE is_deleted = 0
+               AND (
+                   index_state IN ('PENDING', 'IN_PROGRESS')
+                   OR (index_state = 'FAILED' AND attempt_count < :maxAttempts)
+               )) AS outstanding
+        """,
+    )
+    fun observeProgressCounts(
+        maxAttempts: Int = MAX_INDEX_ATTEMPTS,
+    ): Flow<IndexProgressCounts>
 
     @Query("SELECT COUNT(*) FROM screenshots WHERE is_deleted = 0")
     fun observeTotalCount(): Flow<Int>
@@ -783,18 +812,14 @@ interface ScreenshotDao {
     // ------------------------------------------------------------- cleanup
 
     /**
-     * Rows sharing a perceptual hash: byte-level duplicates after downscaling.
-     * Ordered so the oldest of each group comes first, which is the one to keep.
+     * All rows with a perceptual hash, ordered deterministically for local exact and
+     * near-duplicate grouping. Loading only hashes that already occurred twice hid
+     * the ordinary case where two re-compressions had different-but-near hashes.
      */
     @Query(
         """
         SELECT * FROM screenshots
         WHERE is_deleted = 0 AND perceptual_hash IS NOT NULL
-          AND perceptual_hash IN (
-            SELECT perceptual_hash FROM screenshots
-            WHERE is_deleted = 0 AND perceptual_hash IS NOT NULL
-            GROUP BY perceptual_hash HAVING COUNT(*) > 1
-          )
         ORDER BY perceptual_hash, date_added ASC
         """,
     )
@@ -885,6 +910,13 @@ const val MAX_INDEX_ATTEMPTS = 3
  * the older limit, so the same code is safe on every supported release.
  */
 const val SQL_ID_CHUNK = 500
+
+/** Aggregate counts used by the shelf's indexing progress banner. */
+data class IndexProgressCounts(
+    val total: Int,
+    val indexedCount: Int,
+    val outstanding: Int,
+)
 
 /** Row count for one index state, used by the diagnostics panel. */
 data class IndexStateCount(

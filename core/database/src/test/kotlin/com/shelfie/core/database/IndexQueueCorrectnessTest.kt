@@ -8,12 +8,14 @@ import com.shelfie.core.database.dao.ScreenshotDao
 import com.shelfie.core.database.entity.ScreenshotEntity
 import com.shelfie.core.database.entity.ScreenshotTextEntity
 import com.shelfie.core.model.IndexState
+import com.shelfie.core.model.ScreenshotAction
 import com.shelfie.core.model.ScreenshotCategory
 import com.shelfie.core.model.ScreenshotSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Before
@@ -164,6 +166,71 @@ class IndexQueueCorrectnessTest {
         assertThat(refreshed.uri).isEqualTo("/new/local.jpg")
         assertThat(dao.textFor(id)).isNull()
         assertThat(dao.claimForIndexing(id)).isEqualTo(1)
+    }
+
+    @Test
+    fun `successful result persists text action and quality atomically`() = runTest {
+        val id = insert(state = IndexState.IN_PROGRESS)
+        dao.setLastError(id, "old failure")
+
+        dao.saveIndexResult(
+            screenshotId = id,
+            text = "₹250 paid",
+            category = ScreenshotCategory.PAYMENTS,
+            confidence = 0.85f,
+            primaryValue = "₹250",
+            primaryAction = ScreenshotAction.COPY_TEXT,
+            perceptualHash = "0123456789abcdef",
+            blurScore = 42.5f,
+            indexedAt = 1_800_000_000L,
+        )
+
+        val saved = row(id)
+        assertThat(dao.textFor(id)).isEqualTo("₹250 paid")
+        assertThat(saved.indexState).isEqualTo(IndexState.INDEXED)
+        assertThat(saved.category).isEqualTo(ScreenshotCategory.PAYMENTS)
+        assertThat(saved.categoryConfidence).isEqualTo(0.85f)
+        assertThat(saved.primaryValue).isEqualTo("₹250")
+        assertThat(saved.primaryAction).isEqualTo(ScreenshotAction.COPY_TEXT)
+        assertThat(saved.perceptualHash).isEqualTo("0123456789abcdef")
+        assertThat(saved.blurScore).isEqualTo(42.5f)
+        assertThat(saved.indexedAt).isEqualTo(1_800_000_000L)
+        assertThat(saved.lastError).isNull()
+
+        // Best-effort quality can fail transiently during a later re-index. Null
+        // replacements must preserve the last valid cleanup metadata.
+        dao.saveIndexResult(
+            screenshotId = id,
+            text = "₹250 paid again",
+            category = ScreenshotCategory.PAYMENTS,
+            confidence = 0.9f,
+            primaryValue = "₹250",
+            primaryAction = ScreenshotAction.COPY_TEXT,
+            perceptualHash = null,
+            blurScore = null,
+            indexedAt = 1_800_000_100L,
+        )
+        val reindexed = row(id)
+        assertThat(reindexed.perceptualHash).isEqualTo("0123456789abcdef")
+        assertThat(reindexed.blurScore).isEqualTo(42.5f)
+    }
+
+    @Test
+    fun `aggregate progress query matches queue state semantics`() = runTest {
+        insert(state = IndexState.INDEXED)
+        insert(state = IndexState.PENDING)
+        insert(state = IndexState.IN_PROGRESS)
+        insert(state = IndexState.FAILED, attemptCount = MAX_INDEX_ATTEMPTS - 1)
+        insert(state = IndexState.FAILED, attemptCount = MAX_INDEX_ATTEMPTS)
+        insert(state = IndexState.SKIPPED)
+        insert(state = IndexState.QUOTA_HELD)
+        insert(state = IndexState.PENDING, isDeleted = true)
+
+        val counts = dao.observeProgressCounts().first()
+
+        assertThat(counts.total).isEqualTo(7)
+        assertThat(counts.indexedCount).isEqualTo(1)
+        assertThat(counts.outstanding).isEqualTo(3)
     }
 
     @Test
