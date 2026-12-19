@@ -193,14 +193,22 @@ class MlKitTextRecognitionEngine @Inject constructor() : TextRecognitionEngine {
         suspendCancellableCoroutine { continuation ->
             recognizer.process(image)
                 .addOnSuccessListener(callbackExecutor) { visionText ->
-                    if (continuation.isActive) {
-                        continuation.resumeIfActive(
-                            OcrResult.Success(
-                                text = visionText.inReadingOrder(imageHeight),
-                                blockCount = visionText.textBlocks.size,
-                            ),
+                    val result = try {
+                        OcrResult.Success(
+                            text = visionText.inReadingOrder(imageHeight),
+                            blockCount = visionText.textBlocks.size,
+                        )
+                    } catch (error: Throwable) {
+                        // A post-processing failure must still complete the bridge;
+                        // otherwise the permit, bitmap lease, row claim, and
+                        // coordinator lock would remain held until process death.
+                        OcrResult.Failure(
+                            reason = OcrFailure.RECOGNITION_FAILED,
+                            cause = error,
+                            detail = "OCR post-processing: ${error.javaClass.simpleName}: ${error.message}",
                         )
                     }
+                    continuation.resumeIfActive(result)
                 }
                 .addOnFailureListener(callbackExecutor) { error ->
                     continuation.resumeIfActive(

@@ -63,7 +63,14 @@ class MlKitImageLabelEngine @Inject constructor() : ImageLabelEngine {
             val image = InputImage.fromBitmap(bitmap, 0)
             labeler.process(image)
                 .addOnSuccessListener(callbackExecutor) { labels ->
-                    if (continuation.isActive) continuation.resume(labels.map { it.text })
+                    val result = try {
+                        labels.map { it.text }
+                    } catch (_: Throwable) {
+                        // Visual labels are optional, but the coroutine bridge must
+                        // always complete so the shared bitmap lease is released.
+                        emptyList()
+                    }
+                    if (continuation.isActive) continuation.resume(result)
                 }
                 .addOnFailureListener(callbackExecutor) {
                     if (continuation.isActive) continuation.resume(emptyList())

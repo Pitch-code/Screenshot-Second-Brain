@@ -812,18 +812,14 @@ interface ScreenshotDao {
     // ------------------------------------------------------------- cleanup
 
     /**
-     * Rows sharing a perceptual hash: byte-level duplicates after downscaling.
-     * Ordered so the oldest of each group comes first, which is the one to keep.
+     * All rows with a perceptual hash, ordered deterministically for local exact and
+     * near-duplicate grouping. Loading only hashes that already occurred twice hid
+     * the ordinary case where two re-compressions had different-but-near hashes.
      */
     @Query(
         """
         SELECT * FROM screenshots
         WHERE is_deleted = 0 AND perceptual_hash IS NOT NULL
-          AND perceptual_hash IN (
-            SELECT perceptual_hash FROM screenshots
-            WHERE is_deleted = 0 AND perceptual_hash IS NOT NULL
-            GROUP BY perceptual_hash HAVING COUNT(*) > 1
-          )
         ORDER BY perceptual_hash, date_added ASC
         """,
     )
