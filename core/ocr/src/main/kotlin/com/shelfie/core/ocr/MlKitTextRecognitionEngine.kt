@@ -103,8 +103,9 @@ class MlKitTextRecognitionEngine @Inject constructor(
             // and a perfectly readable screenshot became permanently ineligible for
             // indexing, with "JobCancellationException: Job was cancelled" as the
             // only trace. Rethrowing also restores structured concurrency, which
-            // requires cancellation to propagate. The row is left IN_PROGRESS and
-            // requeued on the next start, costing no attempt.
+            // requires cancellation to propagate. ScreenshotIndexer returns its
+            // active claim to PENDING without consuming an attempt; coordinator
+            // batches normally avoid lifecycle cancellation mid-item altogether.
             //
             // Ordered after TimeoutCancellationException on purpose: a timeout *is*
             // a genuine failure, and it is a subclass of this.

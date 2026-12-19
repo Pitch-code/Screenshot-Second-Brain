@@ -57,7 +57,7 @@ class CategoryVisibilityTest {
         state: IndexState,
         confidence: Float = 0.5f,
     ) {
-        dao.upsert(
+        dao.insertDiscovered(
             ScreenshotEntity(
                 mediaStoreId = mediaStoreId,
                 uri = "content://media/external/images/media/$mediaStoreId",

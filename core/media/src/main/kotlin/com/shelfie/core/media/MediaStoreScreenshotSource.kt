@@ -70,7 +70,7 @@ class MediaStoreScreenshotSource @Inject constructor(
         // >= rather than >: DATE_ADDED has one-second resolution, so a screenshot
         // captured in the same second as the newest one already known would be
         // invisible to every future watermark scan. Re-finding the boundary row is
-        // harmless — upsert of an already-known media id is a no-op.
+        // harmless because insertion ignores an already-known unique MediaStore id.
         val selection = "${MediaStore.Images.Media.DATE_ADDED} >= ?"
         val selectionArgs = arrayOf(sinceDateAddedSeconds.toString())
         val sortOrder = "${MediaStore.Images.Media.DATE_ADDED} DESC"
@@ -85,7 +85,7 @@ class MediaStoreScreenshotSource @Inject constructor(
         }
     }
 
-    /** Newest [limit] screenshots regardless of watermark. Drives Tier 1. */
+    /** Newest [limit] screenshots regardless of watermark, for the foreground seed. */
     suspend fun queryNewest(
         limit: Int,
         includeFolders: Set<String> = emptySet(),

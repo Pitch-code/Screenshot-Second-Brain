@@ -10,29 +10,24 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
  * Watches MediaStore for new screenshots.
  *
- * Important: this observer is treated as a **hint only**, never a source of
- * truth. It is not delivered while the process is dead, OEM skins drop events,
- * and it can fire several times for a single file write. So every callback just
- * triggers the same watermark-based reconcile that runs at startup, which makes
- * missed events self-healing and duplicate events harmless.
+ * The observer is a hint, not a source of truth. OEMs may drop events and no
+ * callback arrives while the process is dead, so each event runs idempotent
+ * discovery and then asks the shared coordinator for a bounded queue pass.
  */
 @Singleton
 class ScreenshotContentObserver @Inject constructor(
     private val contentResolver: ContentResolver,
     private val repository: ScreenshotRepository,
-    private val indexer: ScreenshotIndexer,
+    private val coordinator: IndexCoordinator,
 ) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val mutex = Mutex()
     private var observer: ContentObserver? = null
 
     fun start() {
@@ -64,35 +59,18 @@ class ScreenshotContentObserver @Inject constructor(
 
     private fun onMediaStoreChanged() {
         scope.launch {
-            // Serialised so a burst of callbacks for one file does not start
-            // several overlapping scans.
-            mutex.withLock {
-                runCatching { repository.discoverNew() }
+            runCatching { repository.discoverNew() }
 
-                // Deliberately no early return when nothing new was discovered.
-                // It used to bail out in that case, which meant a change event
-                // for an already-known row never drained rows still sitting in
-                // PENDING — so a screenshot could be discovered and then wait
-                // indefinitely for a worker to notice it.
-                val pending = runCatching {
-                    repository.nextPending(MAX_IMMEDIATE_ON_CHANGE)
-                }.getOrDefault(emptyList())
-
-                val rules = runCatching { repository.currentRules() }.getOrDefault(emptyList())
-                for (entity in pending) {
-                    val outcome = runCatching { indexer.index(entity, rules) }.getOrNull()
-                    if (outcome == IndexOutcome.AccessLost) break
-                }
-            }
+            // Do not return early when discovery finds nothing. An event for an
+            // already-known row is still a useful prompt to drain pending work.
+            coordinator.drain(MAX_IMMEDIATE_ON_CHANGE)
         }
     }
 
     private companion object {
         /**
-         * A change notification normally means one new screenshot. Cap the
-         * inline work so an unexpected bulk import (a restore, a file manager
-         * copy) falls through to the background tiers instead of running
-         * unbounded work here.
+         * A notification normally represents one screenshot. Bound inline work
+         * so a restore or bulk copy does not monopolise this observer scope.
          */
         const val MAX_IMMEDIATE_ON_CHANGE = 5
     }

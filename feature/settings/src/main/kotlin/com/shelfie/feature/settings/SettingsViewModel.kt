@@ -95,8 +95,8 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch {
             when (val result = billing.purchase(activity)) {
                 PurchaseResult.Success, PurchaseResult.AlreadyOwned -> {
-                    // Free every held-back screenshot and let the background
-                    // tiers re-index them.
+                    // Free every held-back screenshot and let the unique worker
+                    // re-index them.
                     val released = quota.releaseAll()
                     scheduler.scheduleAll()
                     message.value = if (released > 0) {

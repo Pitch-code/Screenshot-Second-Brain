@@ -27,7 +27,7 @@ internal object ReconcileDecisions {
      * again.
      *
      * Clamping into `0..nowSeconds` costs at worst one redundant re-scan of the
-     * boundary second, which `upsert` makes a no-op anyway.
+     * boundary second, which duplicate-safe insertion makes a no-op anyway.
      *
      * @param newestDateAdded newest `date_added` this app knows about, or null when the
      *   index is empty.

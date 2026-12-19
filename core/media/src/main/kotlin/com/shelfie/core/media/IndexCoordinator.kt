@@ -1,0 +1,206 @@
+package com.shelfie.core.media
+
+import com.shelfie.core.database.entity.ScreenshotEntity
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * Owns queue draining for every foreground and background entry point.
+ *
+ * The process-wide [mutex] ensures that the foreground fast path, WorkManager,
+ * MediaStore callbacks, and picker imports never run overlapping OCR batches.
+ * [ScreenshotIndexer]'s database claim remains the final correctness boundary,
+ * including for a stale entity passed directly by a caller.
+ */
+@Singleton
+class IndexCoordinator @Inject constructor(
+    private val repository: ScreenshotRepository,
+    private val indexer: ScreenshotIndexer,
+    private val quota: IndexingQuota,
+) {
+    private val mutex = Mutex()
+
+    /** Selects and processes up to [limit] eligible queue rows. */
+    suspend fun drain(
+        limit: Int,
+        reportProgress: suspend (done: Int, total: Int) -> Unit = { _, _ -> },
+    ): IndexBatchResult {
+        require(limit > 0) { "limit must be positive" }
+
+        return mutex.withLock {
+            val candidates = try {
+                repository.nextPending(limit)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                recordGlobalFailure("Queue selection failed", error)
+                return@withLock IndexBatchResult(
+                    candidatesExisted = false,
+                    workMayRemain = true,
+                    unexpectedFailure = true,
+                )
+            }
+
+            processLocked(candidates, reportProgress)
+        }
+    }
+
+    /**
+     * Processes known candidates through the same lock and quota gate as the queue.
+     *
+     * Picker imports use this overload so the images the user just selected are
+     * considered directly instead of hoping they happen to fall inside a generic
+     * queue page. The atomic database claim still rejects stale or ineligible rows.
+     */
+    suspend fun indexCandidates(
+        candidates: List<ScreenshotEntity>,
+        reportProgress: suspend (done: Int, total: Int) -> Unit = { _, _ -> },
+    ): IndexBatchResult = mutex.withLock {
+        processLocked(candidates, reportProgress)
+    }
+
+    /** The caller must hold [mutex]. */
+    private suspend fun processLocked(
+        candidates: List<ScreenshotEntity>,
+        reportProgress: suspend (done: Int, total: Int) -> Unit,
+    ): IndexBatchResult {
+        if (candidates.isEmpty()) {
+            return finishLocked(
+                candidatesExisted = false,
+                accessLost = false,
+                unexpectedFailure = false,
+            )
+        }
+
+        var unexpectedFailure = false
+        var accessLost = false
+
+        val rules = try {
+            // Rules are immutable for this batch and need only one DataStore read.
+            repository.currentRules()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Throwable) {
+            recordGlobalFailure("Loading indexing rules failed", error)
+            unexpectedFailure = true
+            emptyList()
+        }
+
+        if (!unexpectedFailure) {
+            var processed = 0
+            for (entity in candidates) {
+                try {
+                    // A failed quota check must stop the batch rather than default
+                    // to OCR, which could read beyond the free window.
+                    if (quota.shouldSkipUnrecognised(entity.dateAdded)) {
+                        quota.holdWithoutIndexing(entity.id)
+                    } else {
+                        // Once a row is claimed, finish that one item even if the
+                        // caller is cancelled. This prevents an ordinary lifecycle
+                        // cancellation from leaving an active process claim behind.
+                        val outcome = withContext(NonCancellable) {
+                            indexer.index(entity, rules)
+                        }
+                        if (outcome == IndexOutcome.AccessLost) {
+                            accessLost = true
+                            break
+                        }
+                    }
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Throwable) {
+                    recordItemFailure(entity.id, error)
+                    unexpectedFailure = true
+                    break
+                }
+
+                processed++
+                try {
+                    reportProgress(processed, candidates.size)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Throwable) {
+                    recordGlobalFailure("Index progress update failed", error)
+                    unexpectedFailure = true
+                    break
+                }
+            }
+        }
+
+        return finishLocked(
+            candidatesExisted = true,
+            accessLost = accessLost,
+            unexpectedFailure = unexpectedFailure,
+        )
+    }
+
+    /** Applies post-batch quota state and determines whether another pass is useful. */
+    private suspend fun finishLocked(
+        candidatesExisted: Boolean,
+        accessLost: Boolean,
+        unexpectedFailure: Boolean,
+    ): IndexBatchResult {
+        var failed = unexpectedFailure
+
+        // Enforce even after an empty selection. Enforcement can release a held
+        // row when the rolling free window has gained room, creating new work.
+        try {
+            quota.enforce()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Throwable) {
+            recordGlobalFailure("Quota enforcement failed", error)
+            failed = true
+        }
+
+        var workMayRemain = accessLost || failed
+        if (!workMayRemain) {
+            workMayRemain = try {
+                repository.nextPending(1).isNotEmpty()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                recordGlobalFailure("Queue completion check failed", error)
+                failed = true
+                true
+            }
+        }
+
+        return IndexBatchResult(
+            candidatesExisted = candidatesExisted,
+            workMayRemain = workMayRemain,
+            accessLost = accessLost,
+            unexpectedFailure = failed,
+        )
+    }
+
+    private suspend fun recordItemFailure(id: Long, error: Throwable) {
+        runCatching {
+            repository.recordError(
+                id,
+                "Indexing failed with ${error.javaClass.simpleName}: ${error.message}",
+            )
+        }
+    }
+
+    private suspend fun recordGlobalFailure(prefix: String, error: Throwable) {
+        runCatching {
+            repository.recordGlobalError(
+                "$prefix: ${error.javaClass.simpleName}: ${error.message}",
+            )
+        }
+    }
+}
+
+/** Summary of one coordinator pass. */
+data class IndexBatchResult(
+    val candidatesExisted: Boolean,
+    val workMayRemain: Boolean,
+    val accessLost: Boolean = false,
+    val unexpectedFailure: Boolean = false,
+)

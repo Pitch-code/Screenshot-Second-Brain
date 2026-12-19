@@ -7,7 +7,6 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.RawQuery
 import androidx.room.Transaction
-import androidx.room.Upsert
 import androidx.sqlite.db.SupportSQLiteQuery
 import com.shelfie.core.database.ShelfQuery
 import com.shelfie.core.database.entity.FolderEntity
@@ -24,11 +23,50 @@ interface ScreenshotDao {
 
     // ---------------------------------------------------------------- writes
 
-    @Upsert
-    suspend fun upsert(screenshot: ScreenshotEntity): Long
+    /**
+     * Inserts newly discovered screenshots without treating the generated `id=0` as
+     * their identity. MediaStore identity lives in the unique `media_store_id`
+     * index; IGNORE makes repeated full scans idempotent on that index instead of
+     * sending Room's primary-key-based Upsert down a conflict/failed-update path.
+     *
+     * Room returns the inserted row id, or -1 for each existing row.
+     */
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertDiscovered(screenshot: ScreenshotEntity): Long
 
-    @Upsert
-    suspend fun upsertAll(screenshots: List<ScreenshotEntity>)
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertDiscoveredAll(screenshots: List<ScreenshotEntity>): List<Long>
+
+    @Query("SELECT id FROM screenshots WHERE media_store_id = :mediaStoreId LIMIT 1")
+    suspend fun idForMediaStoreId(mediaStoreId: Long): Long?
+
+    /**
+     * Refreshes the durable local copy behind an existing picker row without
+     * resetting its category, folder, retry history, or entitlement state.
+     */
+    @Query(
+        """
+        UPDATE screenshots
+        SET uri = :uri,
+            display_name = :displayName,
+            date_added = :dateAdded,
+            size_bytes = :sizeBytes,
+            width = :width,
+            height = :height,
+            local_thumbnail_path = :localThumbnailPath
+        WHERE media_store_id = :mediaStoreId AND source = 'PICKER'
+        """,
+    )
+    suspend fun refreshPickerMetadata(
+        mediaStoreId: Long,
+        uri: String,
+        displayName: String,
+        dateAdded: Long,
+        sizeBytes: Long,
+        width: Int,
+        height: Int,
+        localThumbnailPath: String?,
+    ): Int
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun putText(text: ScreenshotTextEntity)
@@ -108,18 +146,35 @@ interface ScreenshotDao {
     )
 
     /**
-     * Marks a row as being worked on.
+     * Atomically claims one eligible row for indexing.
      *
-     * Deliberately does **not** touch attempt_count. Counting an attempt at the
-     * start meant every app launch burned one, so after three launches an item
-     * became permanently ineligible for indexing without a single real failure
-     * having occurred.
+     * The state predicate is part of the UPDATE, rather than a separate read, so
+     * concurrent callers cannot both claim the same screenshot. A zero return
+     * means another caller won, the row was deleted, or it is no longer eligible.
+     *
+     * Deliberately does **not** touch attempt_count. Attempts are consumed only by
+     * real failures, not by starting work.
      */
-    @Query("UPDATE screenshots SET index_state = 'IN_PROGRESS' WHERE id = :id")
-    suspend fun markStarted(id: Long)
+    @Query(
+        """
+        UPDATE screenshots
+        SET index_state = 'IN_PROGRESS'
+        WHERE id = :id
+          AND is_deleted = 0
+          AND index_state IN ('PENDING', 'FAILED')
+          AND attempt_count < $MAX_INDEX_ATTEMPTS
+        """,
+    )
+    suspend fun claimForIndexing(id: Long): Int
 
-    /** Returns one row to the queue without consuming a retry attempt. */
-    @Query("UPDATE screenshots SET index_state = 'PENDING' WHERE id = :id")
+    /** Returns an active claim to the queue without consuming a retry attempt. */
+    @Query(
+        """
+        UPDATE screenshots
+        SET index_state = 'PENDING'
+        WHERE id = :id AND index_state = 'IN_PROGRESS'
+        """,
+    )
     suspend fun requeue(id: Long)
 
     /**
@@ -152,11 +207,12 @@ interface ScreenshotDao {
     suspend fun markFailed(id: Long, state: IndexState, error: String?)
 
     /**
-     * Returns rows abandoned mid-index to the queue.
+     * Returns rows abandoned by an earlier process to the queue.
      *
-     * A row left IN_PROGRESS by a crash, a hang, or the process being killed was
-     * previously orphaned forever, because the work queue only looks at PENDING
-     * and FAILED. Called on every start.
+     * [com.shelfie.core.database.IndexRecoveryBarrier] invokes this once before
+     * this process can select or claim queue work. It must not be called at each
+     * worker start, because a later caller could otherwise reset a claim that is
+     * actively being processed in this same process.
      */
     @Query("UPDATE screenshots SET index_state = 'PENDING' WHERE index_state = 'IN_PROGRESS'")
     suspend fun requeueStaleInProgress(): Int
@@ -333,8 +389,8 @@ interface ScreenshotDao {
     suspend fun textFor(screenshotId: Long): String?
 
     /**
-     * The indexing work queue. Ordered newest-first so Tier 1 always processes
-     * the screenshots the user cares about most.
+     * The indexing work queue. Ordered newest-first so every foreground or
+     * scheduled pass prioritises the screenshots the user is most likely to need.
      */
     @Query(
         """

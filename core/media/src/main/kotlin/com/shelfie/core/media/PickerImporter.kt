@@ -31,51 +31,56 @@ class PickerImporter @Inject constructor(
     private val contentResolver: ContentResolver,
     private val thumbnailStore: ThumbnailStore,
     private val bitmapDecoder: BitmapDecoder,
-    private val indexer: ScreenshotIndexer,
-    private val repository: ScreenshotRepository,
+    private val coordinator: IndexCoordinator,
 ) {
 
     /**
      * Imports and indexes [uris]. Returns how many were successfully added.
      *
-     * Deliberately sequential: the OCR engine already serialises internally, and
-     * importing one at a time keeps peak memory flat regardless of how many
-     * images the user selected.
+     * Copies are created sequentially and only their small database entities are
+     * retained. The coordinator then indexes the batch sequentially under the same
+     * lock and with one user-rule read.
      */
     suspend fun import(uris: List<Uri>): Int = withContext(Dispatchers.IO) {
         if (uris.isEmpty()) return@withContext 0
 
-        val rules = runCatching { repository.currentRules() }.getOrDefault(emptyList())
+        val candidates = mutableListOf<ScreenshotEntity>()
         var imported = 0
 
         for (uri in uris) {
             val entity = buildEntity(uri) ?: continue
 
-            val rowId = runCatching { dao.upsert(entity) }.getOrNull() ?: continue
+            val rowId = runCatching { dao.insertDiscovered(entity) }.getOrNull() ?: continue
 
-            /*
-             * A non-positive return means the upsert updated an existing row rather
-             * than inserting one, so it carries no id — the row is keyed on the
-             * derived media store id, which is stable per URI.
-             *
-             * Looked up rather than skipped. Skipping is what this did before, which
-             * made re-picking a screenshot a silent no-op: the row was updated, the
-             * local copy was rewritten, and then nothing was indexed and the import
-             * was not counted, so the user was told fewer images had been added than
-             * they chose. Re-picking is also the only route someone has to re-read a
-             * screenshot whose earlier import failed.
-             */
-            val id = if (rowId > 0) {
+            val id = if (rowId > 0L) {
                 rowId
             } else {
-                runCatching { dao.idsForMediaStoreIds(listOf(entity.mediaStoreId)) }
-                    .getOrNull()
-                    ?.firstOrNull()
-                    ?: continue
+                // The stable picker key already exists. Refresh only the durable
+                // local-copy metadata; never reset its category/folder/index state.
+                runCatching {
+                    dao.refreshPickerMetadata(
+                        mediaStoreId = entity.mediaStoreId,
+                        uri = entity.uri,
+                        displayName = entity.displayName,
+                        dateAdded = entity.dateAdded,
+                        sizeBytes = entity.sizeBytes,
+                        width = entity.width,
+                        height = entity.height,
+                        localThumbnailPath = entity.localThumbnailPath,
+                    )
+                }.getOrNull() ?: continue
+
+                dao.idForMediaStoreId(entity.mediaStoreId) ?: continue
             }
 
-            runCatching { indexer.index(entity.copy(id = id), rules) }
+            candidates += entity.copy(id = id)
             imported++
+        }
+
+        // Use the imported entities directly, but process them under the same
+        // coordinator lock and quota gate as every queue-driven path.
+        if (candidates.isNotEmpty()) {
+            coordinator.indexCandidates(candidates)
         }
         imported
     }

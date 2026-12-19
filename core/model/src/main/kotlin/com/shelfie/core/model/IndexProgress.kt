@@ -59,19 +59,22 @@ data class IndexProgress(
 }
 
 /**
- * The three-tier scheduling model. Tier 3 is constrained to idle + charging,
- * which is the single most important scheduling decision in the app.
+ * Coarse indexing activity labels used by the shelf status model.
+ *
+ * The current coordinator reports [IDLE] or [BACKLOG]. The other values remain so
+ * older UI/state consumers can decode them without tying this model to WorkManager's
+ * scheduling structure.
  */
 enum class IndexTier {
     /** Nothing pending. */
     IDLE,
 
-    /** Newest ~60, processed in the foreground for time-to-first-value. */
+    /** Foreground processing of newly discovered screenshots. */
     IMMEDIATE,
 
-    /** Next ~500, expedited background work. */
+    /** Compatibility label for a bounded recent-items pass. */
     RECENT,
 
-    /** Everything older; runs only while idle and charging. */
+    /** Queue work remains, whether processed in the foreground or unique worker. */
     BACKLOG,
 }
