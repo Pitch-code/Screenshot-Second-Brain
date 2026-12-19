@@ -7,6 +7,7 @@ import com.shelfie.core.database.dao.MAX_INDEX_ATTEMPTS
 import com.shelfie.core.database.dao.ScreenshotDao
 import com.shelfie.core.database.entity.ScreenshotEntity
 import com.shelfie.core.database.entity.ScreenshotTextEntity
+import com.shelfie.core.model.CategorySource
 import com.shelfie.core.model.IndexState
 import com.shelfie.core.model.ScreenshotAction
 import com.shelfie.core.model.ScreenshotCategory
@@ -127,6 +128,7 @@ class IndexQueueCorrectnessTest {
             indexState = IndexState.SKIPPED,
             category = ScreenshotCategory.PRODUCTS,
             categoryConfidence = 1f,
+            categorySource = CategorySource.MANUAL,
             primaryValue = "stale",
             perceptualHash = "old-hash",
             blurScore = 12f,
@@ -178,6 +180,11 @@ class IndexQueueCorrectnessTest {
             text = "₹250 paid",
             category = ScreenshotCategory.PAYMENTS,
             confidence = 0.85f,
+            categorySource = CategorySource.AUTOMATIC_TEXT,
+            categoryScore = 7f,
+            categoryMargin = 4f,
+            matchedRuleId = null,
+            classifierVersion = 1,
             primaryValue = "₹250",
             primaryAction = ScreenshotAction.COPY_TEXT,
             perceptualHash = "0123456789abcdef",
@@ -190,6 +197,10 @@ class IndexQueueCorrectnessTest {
         assertThat(saved.indexState).isEqualTo(IndexState.INDEXED)
         assertThat(saved.category).isEqualTo(ScreenshotCategory.PAYMENTS)
         assertThat(saved.categoryConfidence).isEqualTo(0.85f)
+        assertThat(saved.categorySource).isEqualTo(CategorySource.AUTOMATIC_TEXT)
+        assertThat(saved.categoryScore).isEqualTo(7f)
+        assertThat(saved.categoryMargin).isEqualTo(4f)
+        assertThat(saved.classifierVersion).isEqualTo(1)
         assertThat(saved.primaryValue).isEqualTo("₹250")
         assertThat(saved.primaryAction).isEqualTo(ScreenshotAction.COPY_TEXT)
         assertThat(saved.perceptualHash).isEqualTo("0123456789abcdef")
@@ -204,6 +215,11 @@ class IndexQueueCorrectnessTest {
             text = "₹250 paid again",
             category = ScreenshotCategory.PAYMENTS,
             confidence = 0.9f,
+            categorySource = CategorySource.AUTOMATIC_TEXT,
+            categoryScore = 8f,
+            categoryMargin = 5f,
+            matchedRuleId = null,
+            classifierVersion = 1,
             primaryValue = "₹250",
             primaryAction = ScreenshotAction.COPY_TEXT,
             perceptualHash = null,

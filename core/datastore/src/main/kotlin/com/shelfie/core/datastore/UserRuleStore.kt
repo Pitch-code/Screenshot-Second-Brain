@@ -34,21 +34,25 @@ class UserRuleStore @Inject constructor(
     val rules: Flow<List<StoredRule>> =
         dataStore.data.map { prefs -> RuleCodec.decodeAll(prefs[KEY_RULES].orEmpty()) }
 
-    suspend fun add(keyword: String, category: ScreenshotCategory) {
+    suspend fun add(keyword: String, category: ScreenshotCategory): StoredRule? {
         val trimmed = keyword.trim()
-        if (trimmed.isEmpty()) return
+        if (trimmed.isEmpty()) return null
 
+        var stored: StoredRule? = null
         dataStore.edit { prefs ->
             val existing = RuleCodec.decodeAll(prefs[KEY_RULES].orEmpty())
 
-            // Re-pointing an existing keyword should update it, not stack a
-            // second conflicting rule for the same term.
+            // Re-pointing an existing keyword updates that same durable rule id.
+            // Rows already owned by it must not become orphaned under a new id.
+            val duplicate = existing.firstOrNull { it.keyword.equals(trimmed, true) }
+            val id = duplicate?.id ?: ((existing.maxOfOrNull { it.id } ?: 0L) + 1L)
+            val updatedRule = StoredRule(id, trimmed, category)
             val withoutDuplicate = existing.filterNot { it.keyword.equals(trimmed, true) }
-            val nextId = (existing.maxOfOrNull { it.id } ?: 0L) + 1L
 
-            val updated = withoutDuplicate + StoredRule(nextId, trimmed, category)
-            prefs[KEY_RULES] = RuleCodec.encodeAll(updated)
+            prefs[KEY_RULES] = RuleCodec.encodeAll(withoutDuplicate + updatedRule)
+            stored = updatedRule
         }
+        return stored
     }
 
     suspend fun remove(id: Long) {

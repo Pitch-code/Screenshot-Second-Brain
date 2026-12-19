@@ -2,6 +2,7 @@ package com.shelfie.core.database.di
 
 import android.content.Context
 import androidx.room.Room
+import com.shelfie.core.database.MIGRATION_4_5
 import com.shelfie.core.database.ShelfieDatabase
 import com.shelfie.core.database.dao.ScreenshotDao
 import dagger.Module
@@ -24,6 +25,7 @@ object DatabaseModule {
         klass = ShelfieDatabase::class.java,
         name = ShelfieDatabase.NAME,
     )
+        .addMigrations(MIGRATION_4_5)
         // No fallbackToDestructiveMigration: losing a user's index silently is
         // worse than failing loudly. Every schema change gets a real Migration.
         .build()

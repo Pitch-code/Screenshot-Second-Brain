@@ -12,6 +12,7 @@ import com.shelfie.core.database.ShelfQuery
 import com.shelfie.core.database.entity.FolderEntity
 import com.shelfie.core.database.entity.ScreenshotEntity
 import com.shelfie.core.database.entity.ScreenshotTextEntity
+import com.shelfie.core.model.CategorySource
 import com.shelfie.core.model.IndexState
 import com.shelfie.core.model.ScreenshotAction
 import com.shelfie.core.model.ScreenshotCategory
@@ -83,8 +84,8 @@ interface ScreenshotDao {
     /**
      * Makes an explicit picker re-import visible and eligible again, and removes
      * OCR text derived from the previous bytes before the row is reprocessed.
-     * User folder/category choices are retained until the new automatic result is
-     * committed; Phase 2 gives those choices explicit provenance.
+     * User folder/category choices and their provenance are retained until the new
+     * result is committed; MANUAL ownership remains protected during that commit.
      */
     @Transaction
     suspend fun reactivatePicker(screenshot: ScreenshotEntity): Long? {
@@ -118,6 +119,11 @@ interface ScreenshotDao {
         text: String,
         category: ScreenshotCategory,
         confidence: Float,
+        categorySource: CategorySource,
+        categoryScore: Float,
+        categoryMargin: Float,
+        matchedRuleId: Long?,
+        classifierVersion: Int,
         primaryValue: String?,
         primaryAction: ScreenshotAction?,
         perceptualHash: String?,
@@ -129,6 +135,11 @@ interface ScreenshotDao {
             id = screenshotId,
             category = category,
             confidence = confidence,
+            categorySource = categorySource,
+            categoryScore = categoryScore,
+            categoryMargin = categoryMargin,
+            matchedRuleId = matchedRuleId,
+            classifierVersion = classifierVersion,
             primaryValue = primaryValue,
             primaryAction = primaryAction,
             perceptualHash = perceptualHash,
@@ -165,14 +176,55 @@ interface ScreenshotDao {
     )
     fun observeLastError(): Flow<String?>
 
+    /**
+     * Commits an index result without letting stale automatic work overwrite a
+     * manual move that happened after the row was claimed.
+     *
+     * A MANUAL result may refresh a pre-existing manual row when its category still
+     * matches. If the current manual category differs, that is a newer user choice
+     * and every category-owned field is retained. OCR text, quality, state, and
+     * diagnostics still commit in either case.
+     */
     @Query(
         """
         UPDATE screenshots
         SET index_state = 'INDEXED',
-            category = :category,
-            category_confidence = :confidence,
-            primary_value = :primaryValue,
-            primary_action = :primaryAction,
+            category = CASE
+                WHEN category_source = 'MANUAL'
+                 AND (:categorySource != 'MANUAL' OR category != :category)
+                THEN category ELSE :category END,
+            category_confidence = CASE
+                WHEN category_source = 'MANUAL'
+                 AND (:categorySource != 'MANUAL' OR category != :category)
+                THEN category_confidence ELSE :confidence END,
+            category_source = CASE
+                WHEN category_source = 'MANUAL'
+                 AND (:categorySource != 'MANUAL' OR category != :category)
+                THEN category_source ELSE :categorySource END,
+            category_score = CASE
+                WHEN category_source = 'MANUAL'
+                 AND (:categorySource != 'MANUAL' OR category != :category)
+                THEN category_score ELSE :categoryScore END,
+            category_margin = CASE
+                WHEN category_source = 'MANUAL'
+                 AND (:categorySource != 'MANUAL' OR category != :category)
+                THEN category_margin ELSE :categoryMargin END,
+            matched_rule_id = CASE
+                WHEN category_source = 'MANUAL'
+                 AND (:categorySource != 'MANUAL' OR category != :category)
+                THEN matched_rule_id ELSE :matchedRuleId END,
+            classifier_version = CASE
+                WHEN category_source = 'MANUAL'
+                 AND (:categorySource != 'MANUAL' OR category != :category)
+                THEN classifier_version ELSE :classifierVersion END,
+            primary_value = CASE
+                WHEN category_source = 'MANUAL'
+                 AND (:categorySource != 'MANUAL' OR category != :category)
+                THEN primary_value ELSE :primaryValue END,
+            primary_action = CASE
+                WHEN category_source = 'MANUAL'
+                 AND (:categorySource != 'MANUAL' OR category != :category)
+                THEN primary_action ELSE :primaryAction END,
             -- Quality is best-effort. A transient analyzer failure during a reindex
             -- must not erase a previously valid cleanup signal for unchanged bytes.
             perceptual_hash = COALESCE(:perceptualHash, perceptual_hash),
@@ -189,6 +241,11 @@ interface ScreenshotDao {
         id: Long,
         category: ScreenshotCategory,
         confidence: Float,
+        categorySource: CategorySource,
+        categoryScore: Float,
+        categoryMargin: Float,
+        matchedRuleId: Long?,
+        classifierVersion: Int,
         primaryValue: String?,
         primaryAction: ScreenshotAction?,
         perceptualHash: String?,
@@ -312,13 +369,21 @@ interface ScreenshotDao {
     suspend fun requeueAllIndexed(): Int
 
     /**
-     * Applies a manual re-categorisation. Confidence is forced to 1.0 because a
-     * user's explicit choice is not a guess.
+     * Applies a manual re-categorisation in one statement. Clearing the rule id,
+     * classifier evidence, and folder is part of the same atomic write as MANUAL
+     * ownership, so no observer can see a half-applied choice.
      */
     @Query(
         """
         UPDATE screenshots
-        SET category = :category, category_confidence = 1.0
+        SET category = :category,
+            category_confidence = 1.0,
+            category_source = 'MANUAL',
+            matched_rule_id = NULL,
+            classifier_version = 0,
+            category_score = 0,
+            category_margin = 0,
+            folder_id = NULL
         WHERE id = :id
         """,
     )
@@ -602,22 +667,78 @@ interface ScreenshotDao {
     suspend fun setFolderForIds(ids: List<Long>, folderId: Long?)
 
     /**
-     * Re-categorises several screenshots at once.
+     * Re-categorises several screenshots as an explicit manual choice.
      *
-     * Clears folder_id for the same reason the single-row version does: choosing an
-     * automatic category is the user saying "this belongs there instead", and leaving
-     * them filed would hide them from the category they just picked.
-     *
-     * Confidence is 1.0 because an explicit choice is not a guess.
+     * Every ownership field and folder_id changes in the same SQL statement, so
+     * observers cannot see a manual category with stale rule provenance or a
+     * category hidden by the folder it was meant to replace.
      */
     @Query(
         """
         UPDATE screenshots
-        SET category = :category, category_confidence = 1.0, folder_id = NULL
+        SET category = :category,
+            category_confidence = 1.0,
+            category_source = 'MANUAL',
+            matched_rule_id = NULL,
+            classifier_version = 0,
+            category_score = 0,
+            category_margin = 0,
+            folder_id = NULL
         WHERE id IN (:ids)
         """,
     )
     suspend fun setCategoryForIds(ids: List<Long>, category: ScreenshotCategory)
+
+    /**
+     * Assigns unowned NOT_SORTED rows to a user rule without making them MANUAL.
+     * The ownership predicate closes the race with a direct user move.
+     */
+    @Query(
+        """
+        UPDATE screenshots
+        SET category = :category,
+            category_confidence = 1.0,
+            category_source = 'USER_RULE',
+            matched_rule_id = :ruleId,
+            classifier_version = :classifierVersion,
+            category_score = 0,
+            category_margin = 0,
+            folder_id = NULL
+        WHERE id IN (:ids)
+          AND category = 'NOT_SORTED'
+          AND category_source = 'UNSORTED'
+        """,
+    )
+    suspend fun setCategoryForRule(
+        ids: List<Long>,
+        category: ScreenshotCategory,
+        ruleId: Long,
+        classifierVersion: Int,
+    ): Int
+
+    /**
+     * Releases only categories owned by [ruleId]. A MANUAL row can never match
+     * this predicate, including when the manual write races rule removal.
+     */
+    @Query(
+        """
+        UPDATE screenshots
+        SET index_state = 'PENDING',
+            attempt_count = 0,
+            category = 'NOT_SORTED',
+            category_confidence = 0,
+            category_source = 'UNSORTED',
+            matched_rule_id = NULL,
+            classifier_version = 0,
+            category_score = 0,
+            category_margin = 0,
+            primary_value = NULL,
+            primary_action = NULL
+        WHERE category_source = 'USER_RULE'
+          AND matched_rule_id = :ruleId
+        """,
+    )
+    suspend fun clearRuleAndRequeue(ruleId: Long): Int
 
     /**
      * Counts per folder, including empty folders.
@@ -647,7 +768,7 @@ interface ScreenshotDao {
     suspend fun clearFolderAssignments(id: Long)
 
     /**
-     * Deletes a folder and returns its screenshots to their automatic category.
+     * Deletes a folder and returns its screenshots to their owned categories.
      *
      * Transactional and in this order so a crash can never leave rows pointing at
      * a folder that no longer exists, which would make them invisible: they would
@@ -693,7 +814,10 @@ interface ScreenshotDao {
         SELECT s.id AS id, f.text AS text
         FROM screenshots AS s
         LEFT JOIN screenshot_text_fts AS f ON s.id = f.rowid
-        WHERE s.category = :category AND s.is_deleted = 0 AND s.folder_id IS NULL
+        WHERE s.category = :category
+          AND s.category_source = 'UNSORTED'
+          AND s.is_deleted = 0
+          AND s.folder_id IS NULL
         """,
     )
     suspend fun idTextForCategory(category: ScreenshotCategory): List<IdText>

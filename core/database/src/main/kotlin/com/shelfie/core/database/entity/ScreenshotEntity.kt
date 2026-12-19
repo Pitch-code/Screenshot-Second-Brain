@@ -4,6 +4,7 @@ import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
+import com.shelfie.core.model.CategorySource
 import com.shelfie.core.model.IndexState
 import com.shelfie.core.model.Screenshot
 import com.shelfie.core.model.ScreenshotAction
@@ -68,6 +69,26 @@ data class ScreenshotEntity(
     @ColumnInfo(name = "category_confidence")
     val categoryConfidence: Float = 0f,
 
+    /**
+     * Durable owner of [category]. The SQL default is automatic for legacy/direct
+     * inserts; newly discovered Kotlin entities explicitly start UNSORTED.
+     */
+    @ColumnInfo(name = "category_source", defaultValue = "AUTOMATIC_TEXT")
+    val categorySource: CategorySource = CategorySource.UNSORTED,
+
+    @ColumnInfo(name = "matched_rule_id")
+    val matchedRuleId: Long? = null,
+
+    /** Zero means the category predates versioned classification. */
+    @ColumnInfo(name = "classifier_version", defaultValue = "0")
+    val classifierVersion: Int = 0,
+
+    @ColumnInfo(name = "category_score", defaultValue = "0")
+    val categoryScore: Float = 0f,
+
+    @ColumnInfo(name = "category_margin", defaultValue = "0")
+    val categoryMargin: Float = 0f,
+
     @ColumnInfo(name = "primary_value")
     val primaryValue: String? = null,
 
@@ -118,7 +139,7 @@ data class ScreenshotEntity(
      * The user-created folder this screenshot was filed into, if any. Schema v4.
      *
      * Deliberately not a foreign key with a cascade: deleting a folder must return
-     * its screenshots to their automatic category, never delete them. The repository
+     * its screenshots to their owned category, never delete them. The repository
      * clears this column explicitly instead.
      */
     @ColumnInfo(name = "folder_id")
@@ -136,6 +157,11 @@ fun ScreenshotEntity.toDomain(): Screenshot = Screenshot(
     height = height,
     indexState = indexState,
     category = category,
+    categorySource = categorySource,
+    matchedRuleId = matchedRuleId,
+    classifierVersion = classifierVersion,
+    categoryScore = categoryScore,
+    categoryMargin = categoryMargin,
     primaryValue = primaryValue,
     primaryAction = primaryAction,
     indexedAt = indexedAt,

@@ -8,8 +8,8 @@ import com.shelfie.core.classify.VisualCategories
 import com.shelfie.core.database.IndexRecoveryBarrier
 import com.shelfie.core.database.dao.ScreenshotDao
 import com.shelfie.core.database.entity.ScreenshotEntity
+import com.shelfie.core.model.CategorySource
 import com.shelfie.core.model.IndexState
-import com.shelfie.core.model.ScreenshotCategory
 import com.shelfie.core.model.ScreenshotSource
 import com.shelfie.core.ocr.BitmapDecoder
 import com.shelfie.core.ocr.ImageAnalyzer
@@ -100,12 +100,17 @@ class ScreenshotIndexer @Inject constructor(
                 ) {
                     is OcrResult.Success -> {
                         var classification = traceIndexStage(IndexTraceStage.CLASSIFY) {
-                            classifier.classify(result.text, rules)
+                            if (entity.categorySource == CategorySource.MANUAL) {
+                                classifier.classifyAsManual(result.text, entity.category)
+                            } else {
+                                classifier.classify(result.text, rules)
+                            }
                         }
 
-                        // Only text-light screenshots that text classification could
-                        // not place pay for the visual fallback model.
-                        if (classification.category == ScreenshotCategory.NOT_SORTED &&
+                        // Only text-light screenshots that remain genuinely unowned
+                        // pay for the visual model. A manually chosen NOT_SORTED row
+                        // is still manual and must not be replaced by visual fallback.
+                        if (classification.source == CategorySource.UNSORTED &&
                             result.text.trim().length < VISUAL_FALLBACK_MAX_CHARS
                         ) {
                             val visual = traceIndexStage(IndexTraceStage.VISUAL_LABEL) {
@@ -115,6 +120,11 @@ class ScreenshotIndexer @Inject constructor(
                                 classification = classification.copy(
                                     category = visual,
                                     confidence = 0.5,
+                                    source = CategorySource.AUTOMATIC_VISUAL,
+                                    rawScore = 0.0,
+                                    runnerUpScore = 0.0,
+                                    scoreMargin = 0.0,
+                                    matchedRuleId = null,
                                 )
                             }
                         }
@@ -131,6 +141,11 @@ class ScreenshotIndexer @Inject constructor(
                                 text = result.text,
                                 category = classification.category,
                                 confidence = classification.confidence.toFloat(),
+                                categorySource = classification.source,
+                                categoryScore = classification.rawScore.toFloat(),
+                                categoryMargin = classification.scoreMargin.toFloat(),
+                                matchedRuleId = classification.matchedRuleId,
+                                classifierVersion = classification.classifierVersion,
                                 primaryValue = classification.primaryValue,
                                 primaryAction = classification.primaryAction,
                                 perceptualHash = quality?.perceptualHash,

@@ -5,6 +5,7 @@ import androidx.room.Room
 import com.google.common.truth.Truth.assertThat
 import com.shelfie.core.database.dao.ScreenshotDao
 import com.shelfie.core.database.entity.ScreenshotEntity
+import com.shelfie.core.model.CategorySource
 import com.shelfie.core.model.IndexState
 import com.shelfie.core.model.ScreenshotCategory
 import com.shelfie.core.model.ShelfFilter
@@ -56,6 +57,7 @@ class CategoryVisibilityTest {
         category: ScreenshotCategory,
         state: IndexState,
         confidence: Float = 0.5f,
+        categorySource: CategorySource = CategorySource.AUTOMATIC_TEXT,
     ) {
         dao.insertDiscovered(
             ScreenshotEntity(
@@ -70,6 +72,7 @@ class CategoryVisibilityTest {
                 indexState = state,
                 category = category,
                 categoryConfidence = confidence,
+                categorySource = categorySource,
             ),
         )
     }
@@ -91,7 +94,13 @@ class CategoryVisibilityTest {
     fun `a single manually moved screenshot makes its category appear`() = runTest {
         // The exact report: hold a screenshot, move it to OTP codes, and OTP codes
         // never showed up in the Find tab.
-        insert(1, ScreenshotCategory.OTP_CODES, IndexState.INDEXED, confidence = 1.0f)
+        insert(
+            mediaStoreId = 1,
+            category = ScreenshotCategory.OTP_CODES,
+            state = IndexState.INDEXED,
+            confidence = 1.0f,
+            categorySource = CategorySource.MANUAL,
+        )
 
         val categories = dao.observeCategoryCounts().first()
 

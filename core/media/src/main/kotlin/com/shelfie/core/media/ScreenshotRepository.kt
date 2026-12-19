@@ -4,6 +4,7 @@ import androidx.paging.Pager
 import androidx.paging.PagingConfig
 import androidx.paging.PagingData
 import androidx.paging.map
+import com.shelfie.core.classify.ScreenshotClassifier
 import com.shelfie.core.classify.UserRule
 import com.shelfie.core.database.IndexRecoveryBarrier
 import com.shelfie.core.database.dao.CategoryCount
@@ -95,13 +96,12 @@ class ScreenshotRepository @Inject constructor(
     /**
      * Applies a manual re-categorisation.
      *
-     * Also clears any folder, because picking an automatic category is the user
-     * saying "this belongs there instead" — leaving it filed would make the choice
-     * appear to have been ignored, since folders take precedence in the UI.
+     * Also clears any folder, because picking a category is the user saying "this
+     * belongs there instead" — leaving it filed would make the choice appear to
+     * have been ignored, since folders take precedence in the UI.
      */
     suspend fun setCategory(id: Long, category: ScreenshotCategory) {
         dao.setCategory(id, category)
-        dao.setFolder(id, null)
     }
 
     // ----------------------------------------------------------------- folders
@@ -171,7 +171,7 @@ class ScreenshotRepository @Inject constructor(
         ids.chunked(SQL_ID_CHUNK).forEach { chunk -> dao.setCategoryForIds(chunk, category) }
     }
 
-    /** Deletes a folder; its screenshots return to their automatic category. */
+    /** Deletes a folder; its screenshots return to their owned categories. */
     suspend fun deleteFolder(id: Long) = dao.deleteFolder(id)
 
     // ------------------------------------------------------------------- rules
@@ -196,8 +196,8 @@ class ScreenshotRepository @Inject constructor(
      *   NOT_SORTED. The rule still governs every future scan exactly as before.
      */
     suspend fun addRuleAndApply(keyword: String, category: ScreenshotCategory): Int {
-        addRule(keyword, category)
-        return applyRuleToUnsortedBacklog(UserRule(id = 0, keyword = keyword, category = category))
+        val stored = ruleStore.add(keyword, category) ?: return 0
+        return applyRuleToUnsortedBacklog(toUserRule(stored))
     }
 
     /**
@@ -222,11 +222,29 @@ class ScreenshotRepository @Inject constructor(
         val rows = dao.idTextForCategory(ScreenshotCategory.NOT_SORTED).map { it.id to it.text }
         val matchingIds = rule.selectMatchingIds(rows)
         if (matchingIds.isEmpty()) return 0
-        setCategoryForAll(matchingIds, rule.category)
-        return matchingIds.size
+
+        var updated = 0
+        matchingIds.chunked(SQL_ID_CHUNK).forEach { chunk ->
+            updated += dao.setCategoryForRule(
+                ids = chunk,
+                category = rule.category,
+                ruleId = rule.id,
+                classifierVersion = ScreenshotClassifier.VERSION,
+            )
+        }
+        return updated
     }
 
-    suspend fun removeRule(id: Long) = ruleStore.remove(id)
+    /**
+     * Removes a rule after releasing only rows that it owns back to the automatic
+     * queue. Database-first ordering avoids permanently orphaning owned rows if the
+     * preference write fails; the surviving rule can safely classify them again.
+     */
+    suspend fun removeRule(id: Long): Int {
+        val requeued = dao.clearRuleAndRequeue(id)
+        ruleStore.remove(id)
+        return requeued
+    }
 
     suspend fun currentRules(): List<UserRule> = ruleStore.current().map(::toUserRule)
 

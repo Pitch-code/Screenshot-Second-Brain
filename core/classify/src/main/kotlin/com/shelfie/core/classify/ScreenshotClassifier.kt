@@ -1,5 +1,6 @@
 package com.shelfie.core.classify
 
+import com.shelfie.core.model.CategorySource
 import com.shelfie.core.model.ScreenshotAction
 import com.shelfie.core.model.ScreenshotCategory
 
@@ -25,15 +26,21 @@ class ScreenshotClassifier(
 
         val entities = extractor.extract(text)
 
-        // 1. User rules take precedence, in declaration order.
+        // 1. User rules take precedence, in declaration order. A rule has no
+        // weighted score: its provenance and stable id are the evidence.
         rules.firstOrNull { it.matches(text) }?.let { rule ->
             return Classification(
                 category = rule.category,
                 confidence = 1.0,
+                source = CategorySource.USER_RULE,
+                rawScore = 0.0,
+                runnerUpScore = 0.0,
+                scoreMargin = 0.0,
                 primaryValue = primaryValueFor(rule.category, entities, text),
                 primaryAction = primaryActionFor(rule.category, entities),
                 entities = entities,
                 matchedRuleId = rule.id,
+                classifierVersion = VERSION,
             )
         }
 
@@ -44,12 +51,22 @@ class ScreenshotClassifier(
         val best = scores.maxByOrNull { it.value }
 
         if (best != null && best.value >= MIN_SCORE) {
+            val runnerUpScore = scores.asSequence()
+                .filter { it.key != best.key }
+                .maxOfOrNull { it.value }
+                ?: 0.0
             return Classification(
                 category = best.key,
                 confidence = confidenceOf(best.value),
+                source = CategorySource.AUTOMATIC_TEXT,
+                rawScore = best.value,
+                runnerUpScore = runnerUpScore,
+                scoreMargin = (best.value - runnerUpScore).coerceAtLeast(0.0),
                 primaryValue = primaryValueFor(best.key, entities, text),
                 primaryAction = primaryActionFor(best.key, entities),
                 entities = entities,
+                matchedRuleId = null,
+                classifierVersion = VERSION,
             )
         }
 
@@ -58,9 +75,16 @@ class ScreenshotClassifier(
             return Classification(
                 category = category,
                 confidence = 0.3,
+                source = CategorySource.AUTOMATIC_ENTITY,
+                // Entity priority is categorical, not a numeric score contest.
+                rawScore = 0.0,
+                runnerUpScore = 0.0,
+                scoreMargin = 0.0,
                 primaryValue = primaryValueFor(category, entities, text),
                 primaryAction = primaryActionFor(category, entities),
                 entities = entities,
+                matchedRuleId = null,
+                classifierVersion = VERSION,
             )
         }
 
@@ -68,6 +92,10 @@ class ScreenshotClassifier(
         return Classification(
             category = ScreenshotCategory.NOT_SORTED,
             confidence = 0.0,
+            source = CategorySource.UNSORTED,
+            rawScore = 0.0,
+            runnerUpScore = 0.0,
+            scoreMargin = 0.0,
             primaryValue = null,
             primaryAction = if (entities.urls.isNotEmpty()) {
                 ScreenshotAction.OPEN_LINK
@@ -75,6 +103,31 @@ class ScreenshotClassifier(
                 ScreenshotAction.COPY_TEXT
             },
             entities = entities,
+            matchedRuleId = null,
+            classifierVersion = VERSION,
+        )
+    }
+
+    /**
+     * Extracts values and actions for a category the user already chose.
+     *
+     * This path deliberately does not run rules or category scoring. It lets a
+     * re-index refresh OCR-derived metadata without weakening MANUAL ownership.
+     */
+    fun classifyAsManual(text: String, category: ScreenshotCategory): Classification {
+        val entities = extractor.extract(text)
+        return Classification(
+            category = category,
+            confidence = 1.0,
+            source = CategorySource.MANUAL,
+            rawScore = 0.0,
+            runnerUpScore = 0.0,
+            scoreMargin = 0.0,
+            primaryValue = primaryValueFor(category, entities, text),
+            primaryAction = primaryActionFor(category, entities),
+            entities = entities,
+            matchedRuleId = null,
+            classifierVersion = VERSION,
         )
     }
 
@@ -198,15 +251,18 @@ class ScreenshotClassifier(
             }
             ?.take(60)
 
-    private companion object {
+    companion object {
+        /** Increment when classification semantics change and existing rows need re-indexing. */
+        const val VERSION = 1
+
         /** Below this, scoring is treated as noise. */
-        const val MIN_SCORE = 3.0
+        private const val MIN_SCORE = 3.0
 
         /** Controls how fast confidence approaches 1.0. */
-        const val SATURATION = 6.0
+        private const val SATURATION = 6.0
 
         /** Fewest letters a line needs before it can be used as a tile label. */
-        const val MIN_LABEL_LETTERS = 4
+        private const val MIN_LABEL_LETTERS = 4
 
         /**
          * Proportion of a candidate label that must be letters.
@@ -214,6 +270,6 @@ class ScreenshotClassifier(
          * Half rejects `2:03 YeD RI` — five letters in eleven characters — while
          * accepting real content with a number in it, such as `Block 2, DLF Cyber City`.
          */
-        const val MIN_LABEL_LETTER_RATIO = 0.5
+        private const val MIN_LABEL_LETTER_RATIO = 0.5
     }
 }
