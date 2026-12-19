@@ -69,19 +69,18 @@ class MlKitTextRecognitionEngine @Inject constructor() : TextRecognitionEngine {
         // boundary; ordinary coroutine cancellation must not recycle it early.
         withContext(NonCancellable) {
             try {
-            if (bitmap.width <= 0 || bitmap.height <= 0) {
-                return@withPermit OcrResult.Failure(
-                    reason = OcrFailure.UNSUPPORTED,
-                    detail = "Zero-sized bitmap",
-                )
-            }
-
-            // Keep the one-in-flight permit and caller's bitmap lease until ML Kit's
-            // completion callback has fired. Returning early on a coroutine timeout
-            // would let the caller recycle pixels still retained by InputImage.
-            withContext(Dispatchers.Default) {
-                recognizeBitmap(bitmap)
-            }
+                if (bitmap.width <= 0 || bitmap.height <= 0) {
+                    OcrResult.Failure(
+                        reason = OcrFailure.UNSUPPORTED,
+                        detail = "Zero-sized bitmap",
+                    )
+                } else {
+                    // Keep the one-in-flight permit and caller's bitmap lease until
+                    // ML Kit's completion callback has fired.
+                    withContext(Dispatchers.Default) {
+                        recognizeBitmap(bitmap)
+                    }
+                }
             } catch (e: CancellationException) {
                 // The non-cancellable lease boundary normally defers cancellation
                 // until Task completion; preserve cancellation if an API surfaces it.
