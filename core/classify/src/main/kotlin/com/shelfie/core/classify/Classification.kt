@@ -7,7 +7,10 @@ import com.shelfie.core.model.ScreenshotCategory
 /** The complete result of classifying one screenshot's text. */
 data class Classification(
     val category: ScreenshotCategory,
-    /** 0.0..1.0. Low confidence still files the screenshot, just less loudly. */
+    /**
+     * 0.0..1.0 score transform for automatic decisions, not a calibrated
+     * probability. USER_RULE and MANUAL use 1.0 as an ownership marker.
+     */
     val confidence: Double,
     /** The decision path that owns [category]. */
     val source: CategorySource,

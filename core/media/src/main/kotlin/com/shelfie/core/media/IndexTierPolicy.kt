@@ -24,6 +24,12 @@ object IndexTierPolicy {
     /** Small queue page used when the shelf resumes and while it remains visible. */
     const val CATCH_UP_BATCH = 12
 
+    /** Stored-text classifications refreshed per scheduled worker iteration. */
+    const val CLASSIFICATION_REFRESH_CHUNK = 50
+
+    /** Small startup pass; remaining stale rows stay with the unified worker. */
+    const val CLASSIFICATION_REFRESH_FOREGROUND_BATCH = 12
+
     /** Periodic MediaStore reconciliation interval. */
     const val RECONCILE_INTERVAL_HOURS = 6L
 }

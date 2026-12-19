@@ -36,6 +36,8 @@ class ScreenshotClassifierTest {
         assertThat(result.classifierVersion).isEqualTo(ScreenshotClassifier.VERSION)
         assertThat(result.primaryValue).isEqualTo("1,240.50")
         assertThat(result.confidence).isGreaterThan(0.6)
+        assertThat(result.confidence).isWithin(0.000_001)
+            .of(result.rawScore / (result.rawScore + 6.0))
     }
 
     @Test
@@ -325,12 +327,97 @@ class ScreenshotClassifierTest {
     // ------------------------------------------------------------ fallback
 
     @Test
-    fun `falls back to payments when only an amount is present`() {
+    fun `a bare amount stays unsorted while its entity remains available`() {
         val result = classifier.classify("₹250")
-        assertThat(result.category).isEqualTo(ScreenshotCategory.PAYMENTS)
-        assertThat(result.source).isEqualTo(CategorySource.AUTOMATIC_ENTITY)
-        assertThat(result.rawScore).isEqualTo(0.0)
-        assertThat(result.confidence).isLessThan(0.5)
+
+        assertThat(result.category).isEqualTo(ScreenshotCategory.NOT_SORTED)
+        assertThat(result.source).isEqualTo(CategorySource.UNSORTED)
+        assertThat(result.entities.amounts).containsExactly("250")
+        assertThat(result.primaryAction).isEqualTo(ScreenshotAction.COPY_TEXT)
+    }
+
+    @Test
+    fun `contextual otp and explicit pnr remain the only entity fallbacks`() {
+        val otp = classifier.classify("auth code: 483920")
+        val pnr = classifier.classify("PNR: 2456AB7890")
+
+        assertThat(otp.category).isEqualTo(ScreenshotCategory.OTP_CODES)
+        assertThat(otp.source).isEqualTo(CategorySource.AUTOMATIC_ENTITY)
+        assertThat(otp.rawScore).isEqualTo(2.0)
+        assertThat(otp.confidence).isEqualTo(0.25)
+        assertThat(otp.entities.otpCodes).containsExactly("483920")
+        assertThat(pnr.category).isEqualTo(ScreenshotCategory.TICKETS)
+        assertThat(pnr.entities.pnrCodes).containsExactly("2456AB7890")
+    }
+
+    @Test
+    fun `product and menu prices are not payment evidence`() {
+        val productPrice = classifier.classify("Cotton shirt size M ₹799")
+        val menuPrice = classifier.classify("Cafe menu Masala dosa ₹120 Cold coffee ₹90")
+
+        assertThat(productPrice.category).isEqualTo(ScreenshotCategory.NOT_SORTED)
+        assertThat(menuPrice.category).isEqualTo(ScreenshotCategory.NOT_SORTED)
+        assertThat(productPrice.entities.amounts).contains("799")
+        assertThat(menuPrice.entities.amounts).containsAtLeast("120", "90")
+    }
+
+    @Test
+    fun `generic support and order references are not payments`() {
+        val support = classifier.classify("Support reference no: HELP12345. We will reply soon.")
+        val order = classifier.classify("Order reference no: ORD987654 has been received")
+
+        assertThat(support.category).isEqualTo(ScreenshotCategory.NOT_SORTED)
+        assertThat(order.category).isEqualTo(ScreenshotCategory.NOT_SORTED)
+        assertThat(support.entities.referenceIds).contains("HELP12345")
+        assertThat(order.entities.referenceIds).contains("ORD987654")
+    }
+
+    @Test
+    fun `a generic password is not a wifi credential`() {
+        val result = classifier.classify("Account password: Hunter2Guest!")
+
+        assertThat(result.category).isEqualTo(ScreenshotCategory.NOT_SORTED)
+        assertThat(result.entities.passwords).contains("Hunter2Guest!")
+        assertThat(result.primaryAction).isEqualTo(ScreenshotAction.COPY_TEXT)
+    }
+
+    @Test
+    fun `bare phone order and account numbers are not contacts`() {
+        val bare = classifier.classify("9876543210")
+        val order = classifier.classify("Order number 9876543210")
+        val account = classifier.classify("Account number 9123456789")
+
+        assertThat(bare.category).isEqualTo(ScreenshotCategory.NOT_SORTED)
+        assertThat(order.category).isEqualTo(ScreenshotCategory.NOT_SORTED)
+        assertThat(account.category).isEqualTo(ScreenshotCategory.NOT_SORTED)
+        assertThat(bare.entities.phoneNumbers).isNotEmpty()
+        assertThat(order.entities.phoneNumbers).isNotEmpty()
+        assertThat(account.entities.phoneNumbers).isNotEmpty()
+    }
+
+    @Test
+    fun `equal weighted contenders abstain and preserve link action`() {
+        val result = classifier.classify("Goodreads exam https://example.com/list")
+
+        assertThat(result.category).isEqualTo(ScreenshotCategory.NOT_SORTED)
+        assertThat(result.source).isEqualTo(CategorySource.UNSORTED)
+        assertThat(result.rawScore).isEqualTo(result.runnerUpScore)
+        assertThat(result.scoreMargin).isEqualTo(0.0)
+        assertThat(result.entities.urls).isNotEmpty()
+        assertThat(result.primaryAction).isEqualTo(ScreenshotAction.OPEN_LINK)
+    }
+
+    @Test
+    fun `winner margin is configurable`() {
+        val strict = ScreenshotClassifier(
+            policy = ClassificationPolicy(minimumWinnerMargin = 2.0),
+        )
+
+        // BOOKS scores 4.5 (Goodreads + reading), STUDY scores 3 (exam).
+        val result = strict.classify("Goodreads reading exam")
+
+        assertThat(result.category).isEqualTo(ScreenshotCategory.NOT_SORTED)
+        assertThat(result.scoreMargin).isWithin(0.001).of(1.5)
     }
 
     @Test

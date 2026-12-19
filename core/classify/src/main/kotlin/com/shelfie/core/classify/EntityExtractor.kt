@@ -21,14 +21,20 @@ object EntityExtractor {
         RegexOption.IGNORE_CASE,
     )
 
-    // An OTP is only an OTP when a nearby word says so — bare 6-digit numbers
-    // are far too common (pincodes, order counts) to treat as codes.
+    // An OTP is only an OTP when a nearby label says so. The small Devanagari
+    // set covers explicit Hindi/Marathi labels; it does not attempt transliteration
+    // or language inference. Bare 6-digit numbers remain ordinary numbers.
+    private const val OTP_LABEL =
+        """(?:[O0]TP|one[\s-]?time\s?(?:password|pin|code)|verification\s?code|""" +
+            """security\s?code|auth(?:entication)?\s?code|passcode|""" +
+            """ओटीपी|सत्यापन\s*कोड|पडताळणी\s*कोड)"""
+
     private val OTP_KEYWORD_FIRST = Regex(
-        """(?:OTP|one[\s-]?time\s?(?:password|pin|code)|verification\s?code|security\s?code|auth(?:entication)?\s?code|passcode)\b\D{0,24}?([0-9]{4,8})\b""",
+        """$OTP_LABEL\D{0,24}?([0-9]{4,8})\b""",
         RegexOption.IGNORE_CASE,
     )
     private val OTP_CODE_FIRST = Regex(
-        """\b([0-9]{4,8})\b\s*(?:is\s+(?:your|the)\s+)?(?:OTP|one[\s-]?time\s?(?:password|pin|code)|verification\s?code|security\s?code)""",
+        """\b([0-9]{4,8})\b\s*(?:is\s+(?:your|the)\s+)?$OTP_LABEL""",
         RegexOption.IGNORE_CASE,
     )
 
@@ -69,7 +75,7 @@ object EntityExtractor {
     )
 
     private val PNR = Regex(
-        """\bPNR\s?(?:No\.?|Number)?\s*[:#\-]?\s*([A-Z0-9]{6,10})\b""",
+        """\bPNR(?:\s+(?:No\.?|Number)\s*[:#\-]?\s*|\s*[:#\-]\s*|\s+)([A-Z0-9]{6,10})\b""",
         RegexOption.IGNORE_CASE,
     )
 

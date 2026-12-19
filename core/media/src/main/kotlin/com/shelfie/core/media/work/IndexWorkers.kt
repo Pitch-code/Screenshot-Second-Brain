@@ -5,6 +5,7 @@ import android.os.SystemClock
 import androidx.hilt.work.HiltWorker
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
+import com.shelfie.core.media.ClassificationRefresher
 import com.shelfie.core.media.IndexBatchResult
 import com.shelfie.core.media.IndexCoordinator
 import com.shelfie.core.media.IndexScheduler
@@ -30,6 +31,7 @@ class IndexWorker @AssistedInject constructor(
     @Assisted params: WorkerParameters,
     private val repository: ScreenshotRepository,
     private val coordinator: IndexCoordinator,
+    private val classificationRefresher: ClassificationRefresher,
     private val scheduler: IndexScheduler,
 ) : CoroutineWorker(context, params) {
 
@@ -44,12 +46,51 @@ class IndexWorker @AssistedInject constructor(
             return Result.retry()
         }
 
+        var indexingAccessLost = false
         while (true) {
-            val batch = coordinator.drain(limit = IndexTierPolicy.INDEX_CHUNK)
+            val refresh = try {
+                classificationRefresher.refreshBatch(
+                    IndexTierPolicy.CLASSIFICATION_REFRESH_CHUNK,
+                )
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                runCatching {
+                    repository.recordGlobalError(
+                        "Classification refresh failed: ${error.message}",
+                    )
+                }
+                return Result.retry()
+            }
+
+            val indexingBatch = if (indexingAccessLost) {
+                // Stored-text refresh does not need media access. Keep draining it
+                // after an OCR row reports access loss, without retrying that same
+                // inaccessible image on every loop.
+                IndexBatchResult(
+                    candidatesExisted = false,
+                    workMayRemain = false,
+                    accessLost = true,
+                )
+            } else {
+                coordinator.drain(limit = IndexTierPolicy.INDEX_CHUNK).also { batch ->
+                    if (batch.accessLost) indexingAccessLost = true
+                }
+            }
+
+            val combined = indexingBatch.copy(
+                candidatesExisted = indexingBatch.candidatesExisted ||
+                    refresh.refreshedRows > 0 || refresh.normalizedVisualRows > 0,
+                workMayRemain = refresh.workMayRemain ||
+                    (!indexingAccessLost && indexingBatch.workMayRemain),
+                // Access loss ends the worker only after stored-text refresh has
+                // caught up; it is unrelated to Room/DataStore classification.
+                accessLost = indexingAccessLost && !refresh.workMayRemain,
+            )
 
             when (
                 nextIndexRunAction(
-                    result = batch,
+                    result = combined,
                     deadlineReached = SystemClock.elapsedRealtime() >= deadline,
                 )
             ) {

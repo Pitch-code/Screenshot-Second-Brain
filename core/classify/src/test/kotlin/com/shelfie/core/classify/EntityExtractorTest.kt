@@ -50,6 +50,14 @@ class EntityExtractorTest {
     }
 
     @Test
+    fun `extracts otp after explicit Hindi and Marathi labels`() {
+        assertThat(EntityExtractor.extract("आपका ओटीपी 483920 है").otpCodes)
+            .containsExactly("483920")
+        assertThat(EntityExtractor.extract("पडताळणी कोड 729144").otpCodes)
+            .containsExactly("729144")
+    }
+
+    @Test
     fun `does not treat a bare six digit number as an otp`() {
         // Pincodes and order numbers are six digits far more often than OTPs are.
         val entities = EntityExtractor.extract("Delivering to Bengaluru 560001 by Tuesday")
@@ -125,6 +133,12 @@ class EntityExtractorTest {
     @Test
     fun `extracts pnr and normalises case`() {
         assertThat(EntityExtractor.extract("PNR: 2456ab7890").pnrCodes).contains("2456AB7890")
+    }
+
+    @Test
+    fun `pnr label does not match a longer part number prefix`() {
+        assertThat(EntityExtractor.extract("Part number PNRX245678 for replacement fan").pnrCodes)
+            .isEmpty()
     }
 
     // ----------------------------------------------------------- date/time

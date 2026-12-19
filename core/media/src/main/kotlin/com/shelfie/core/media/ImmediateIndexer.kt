@@ -30,6 +30,7 @@ import javax.inject.Singleton
 class ImmediateIndexer @Inject constructor(
     private val repository: ScreenshotRepository,
     private val coordinator: IndexCoordinator,
+    private val classificationRefresher: ClassificationRefresher,
     private val scheduler: IndexScheduler,
     private val preferences: ShelfiePreferences,
 ) {
@@ -48,12 +49,38 @@ class ImmediateIndexer @Inject constructor(
      * later entries in the same process.
      */
     fun warmUp(scope: CoroutineScope): Job = scope.launch {
-        if (repository.currentAccess() == MediaAccess.DENIED) return@launch
+        var refreshWorkMayRemain = false
 
         warmUpMutex.withLock {
+            val refresh = try {
+                withContext(Dispatchers.Default) {
+                    classificationRefresher.refreshBatch(
+                        IndexTierPolicy.CLASSIFICATION_REFRESH_FOREGROUND_BATCH,
+                    )
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                runCatching {
+                    repository.recordGlobalError(
+                        "Classification refresh failed: ${error.message}",
+                    )
+                }
+                // Ensure the unified worker gets a chance to retry even when
+                // media access is currently denied.
+                ClassificationRefreshResult(
+                    refreshedRows = 0,
+                    normalizedVisualRows = 0,
+                    workMayRemain = true,
+                )
+            }
+            refreshWorkMayRemain = refresh.workMayRemain
+
+            if (repository.currentAccess() == MediaAccess.DENIED) return@withLock
+
             // Before indexing, so rows requeued by a pipeline migration are eligible
-            // for this same foreground pass. The mutex prevents init and ON_RESUME
-            // from running this migration/discovery sequence concurrently.
+            // for this same foreground pass. Classifier refresh above is separate: it
+            // reads stored text and never changes TEXT_PIPELINE_VERSION or queue state.
             migrateTextPipelineIfNeeded()
 
             if (hasRunThisProcess.compareAndSet(false, true)) {
@@ -63,13 +90,17 @@ class ImmediateIndexer @Inject constructor(
             }
         }
 
-        // One unique worker owns all deferred indexing. Repeated scheduling is
-        // harmless because WorkManager keeps the active unique chain.
-        scheduleAllSafely("Scheduling indexing failed")
+        val accessDenied = repository.currentAccess() == MediaAccess.DENIED
+        if (!accessDenied || refreshWorkMayRemain) {
+            // One unique worker owns OCR and the remaining classification pages.
+            scheduleAllSafely("Scheduling indexing failed")
+        }
 
-        // Keep making progress while the app is visible. This uses the same
-        // coordinator lock as WorkManager rather than running a second queue loop.
-        ensureDraining(scope)
+        if (!accessDenied) {
+            // Keep making progress while the app is visible. This uses the same
+            // coordinator lock as WorkManager rather than a second OCR queue loop.
+            ensureDraining(scope)
+        }
     }
 
     /** Drains foreground chunks until the queue is empty or cannot progress. */
