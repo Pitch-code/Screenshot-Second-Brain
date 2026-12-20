@@ -61,6 +61,7 @@ class ScreenshotRepository @Inject constructor(
     private val accessChecker: MediaAccessChecker,
     private val recoveryBarrier: IndexRecoveryBarrier,
     private val ruleMutationCoordinator: RuleMutationCoordinator,
+    private val deleter: ScreenshotDeleter,
 ) {
 
     // ------------------------------------------------------------------ paging
@@ -720,21 +721,29 @@ class ScreenshotRepository @Inject constructor(
     }
 
     /**
-     * Removes rows whose underlying file has been deleted elsewhere, and purges
-     * soft-deleted rows past the 30-day recovery window.
+     * Removes rows whose underlying file has been deleted elsewhere and expires
+     * hidden rows after the shelf/Find undo-retention period.
+     *
+     * Expiry runs even without MediaStore permission because picker-owned copies
+     * live in Shelfie's private storage. Reporting stays truthful: a no-access run
+     * is only "skipped" when it performed no local expiry either.
      */
     suspend fun reconcile(nowSeconds: Long = System.currentTimeMillis() / 1000): ReconcileReport {
-        if (!accessChecker.canReadAnyMedia()) return ReconcileReport.Skipped
+        val purged = deleter.purgeExpired(nowSeconds - RECOVERY_WINDOW_SECONDS)
+
+        if (!accessChecker.canReadAnyMedia()) {
+            if (purged == 0) return ReconcileReport.Skipped
+
+            preferences.setLastReconcileAt(nowSeconds)
+            return ReconcileReport.Completed(discovered = 0, pruned = 0, purged = purged)
+        }
 
         // Full scan, not watermark-based: this is the safety net that finds
         // anything earlier passes missed.
         val discovered = discoverAll()
-
         val pruned = pruneDeletedFiles()
 
-        val purged = dao.purgeDeletedBefore(nowSeconds - RECOVERY_WINDOW_SECONDS)
         preferences.setLastReconcileAt(nowSeconds)
-
         return ReconcileReport.Completed(discovered = discovered, pruned = pruned, purged = purged)
     }
 
@@ -777,7 +786,7 @@ class ScreenshotRepository @Inject constructor(
         const val RULE_PREVIEW_SCAN_LIMIT = 2_000
         const val PREVIEW_RULE_ID = 0L
 
-        /** 30 days, matching the Recently Deleted window in the product spec. */
+        /** Shelf/Find hidden-row retention, after the immediate undo offer expires. */
         const val RECOVERY_WINDOW_SECONDS = 30L * 24 * 60 * 60
     }
 }

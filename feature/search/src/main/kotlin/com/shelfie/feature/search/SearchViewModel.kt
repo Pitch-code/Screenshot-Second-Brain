@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.paging.PagingData
 import androidx.paging.cachedIn
 import com.shelfie.core.designsystem.component.ShelfChip
+import com.shelfie.core.media.PermanentDeletionPreparation
 import com.shelfie.core.media.ScreenshotDeleter
 import com.shelfie.core.media.ScreenshotRepository
 import com.shelfie.core.media.ScreenshotSelection
@@ -284,36 +285,47 @@ class SearchViewModel @Inject constructor(
                 return@launch
             }
 
-            val sender = runCatching { deleter.buildDeleteRequest(screenshotIds) }.getOrNull()
+            when (val preparation = deleter.preparePermanentDeletion(screenshotIds)) {
+                is PermanentDeletionPreparation.ConfirmationRequired -> {
+                    pendingPermanentDelete = folderIds to preparation.rowIds
+                    launch(preparation.intentSender)
+                }
 
-            if (sender == null) {
-                // No system request available — below API 30, or an imported-only
-                // selection this app has no file access to. Removing the folders and
-                // index rows is still honest; the files simply stay on the device.
-                pendingPermanentDelete = folderIds to screenshotIds
-                onPermanentDeleteConfirmed(filesRemoved = false)
-                return@launch
+                is PermanentDeletionPreparation.NoConfirmationRequired -> {
+                    // Picker copies are ours to delete. On Android 10 and below,
+                    // MediaStore files remain on disk while their Shelfie rows are
+                    // permanently removed, matching the documented index-only policy.
+                    pendingPermanentDelete = folderIds to preparation.rowIds
+                    onPermanentDeleteConfirmed()
+                }
+
+                is PermanentDeletionPreparation.Unavailable -> {
+                    // Nothing changed. Keep the folder selection so the user can retry.
+                    pendingPermanentDelete = null
+                }
+
+                PermanentDeletionPreparation.NothingToDelete -> {
+                    runCatching { repository.deleteFolders(folderIds) }
+                    leaveDeletedFolders(folderIds)
+                    selectedFolderIds.value = emptySet()
+                }
             }
-
-            pendingPermanentDelete = folderIds to screenshotIds
-            launch(sender)
         }
     }
 
     /** Held between issuing the system request and its result coming back. */
     private var pendingPermanentDelete: Pair<List<Long>, List<Long>>? = null
 
-    fun onPermanentDeleteConfirmed(filesRemoved: Boolean = true) {
+    fun onPermanentDeleteConfirmed() {
         val (folderIds, screenshotIds) = pendingPermanentDelete ?: return
         pendingPermanentDelete = null
 
         viewModelScope.launch {
-            // Guarded individually. Removing files touches the media store and can
-            // fail on its own — a revoked permission, a file already gone — and an
-            // exception escaping a viewModelScope coroutine takes the whole app down.
-            // The folders should still go in that case, since that is the part the
-            // user was asked about and the part this app fully controls.
-            if (filesRemoved) runCatching { deleter.finalizeDeletion(screenshotIds) }
+            // finalizeDeletion always removes picker-owned files before their rows.
+            // For a confirmed Android request, MediaStore files are already gone. On
+            // Android 10 and below only the MediaStore index rows are removed, because
+            // Shelfie deliberately does not request broad write access.
+            runCatching { deleter.finalizeDeletion(screenshotIds) }
             runCatching { repository.deleteFolders(folderIds) }
             leaveDeletedFolders(folderIds)
             selectedFolderIds.value = emptySet()

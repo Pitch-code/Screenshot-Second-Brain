@@ -508,31 +508,37 @@ interface ScreenshotDao {
     @Query("UPDATE screenshots SET is_deleted = 0, deleted_at = NULL WHERE id IN (:ids)")
     suspend fun restore(ids: List<Long>)
 
-    /** Purges rows soft-deleted before [threshold]; the 30-day recovery window. */
-    @Query("DELETE FROM screenshots WHERE is_deleted = 1 AND deleted_at < :threshold")
-    suspend fun purgeDeletedBefore(threshold: Long): Int
-
-    /**
-     * Removes rows whose underlying file no longer exists in MediaStore.
-     *
-     * Scoped to MEDIA_STORE rows on purpose: picker-imported screenshots have no
-     * MediaStore id, so without the source filter every one of them would be
-     * deleted on the first reconcile.
-     */
+    /** Rows whose hidden retention period has elapsed, used before file cleanup. */
     @Query(
         """
-        DELETE FROM screenshots
-        WHERE source = 'MEDIA_STORE' AND media_store_id NOT IN (:liveIds)
+        SELECT * FROM screenshots
+        WHERE is_deleted = 1 AND deleted_at < :threshold
+        ORDER BY id
         """,
     )
-    suspend fun pruneMissing(liveIds: List<Long>): Int
+    suspend fun deletedBefore(threshold: Long): List<ScreenshotEntity>
+
+    /**
+     * Permanently removes rows whose retention period elapsed, including their
+     * standalone FTS data. The whole multi-chunk operation is one transaction, so
+     * observers can never see a screenshot disappear while its OCR text survives.
+     */
+    @Transaction
+    suspend fun purgeDeletedBefore(threshold: Long): Int {
+        val ids = deletedBefore(threshold).map { it.id }
+        if (ids.isEmpty()) return 0
+
+        var removed = 0
+        ids.chunked(SQL_ID_CHUNK).forEach { chunk ->
+            deleteTextFor(chunk)
+            removed += deleteScreenshotRows(chunk)
+        }
+        return removed
+    }
 
     /** Row ids for a set of MediaStore ids, so their text can be removed too. */
     @Query("SELECT id FROM screenshots WHERE media_store_id IN (:mediaStoreIds)")
     suspend fun idsForMediaStoreIds(mediaStoreIds: List<Long>): List<Long>
-
-    @Query("DELETE FROM screenshots WHERE media_store_id IN (:mediaStoreIds)")
-    suspend fun deleteByMediaStoreIds(mediaStoreIds: List<Long>): Int
 
     /**
      * Removes screenshots whose underlying file is gone, along with their
@@ -559,9 +565,12 @@ interface ScreenshotDao {
         var removed = 0
         // Chunked to stay well inside SQLite's bound-parameter limit regardless of
         // the device's SQLite version.
-        mediaStoreIds.chunked(SQL_ID_CHUNK).forEach { chunk ->
-            deleteTextFor(idsForMediaStoreIds(chunk))
-            removed += deleteByMediaStoreIds(chunk)
+        mediaStoreIds.chunked(SQL_ID_CHUNK).forEach { mediaIdChunk ->
+            val rowIds = idsForMediaStoreIds(mediaIdChunk)
+            rowIds.chunked(SQL_ID_CHUNK).forEach { rowIdChunk ->
+                deleteTextFor(rowIdChunk)
+                removed += deleteScreenshotRows(rowIdChunk)
+            }
         }
         return removed
     }
@@ -1081,9 +1090,16 @@ interface ScreenshotDao {
     @Query("SELECT COUNT(*) FROM screenshots WHERE index_state = 'QUOTA_HELD' AND is_deleted = 0")
     fun observeQuotaHeldCount(): Flow<Int>
 
-    /** Drops the searchable text for rows rolled out of the free window. */
+    /** Drops standalone FTS rows before any owning screenshot rows are removed. */
     @Query("DELETE FROM screenshot_text_fts WHERE rowid IN (:ids)")
     suspend fun deleteTextFor(ids: List<Long>)
+
+    /**
+     * Low-level transaction primitive. Permanent-delete entry points must clear FTS
+     * first and must never call this with an unchunked caller-owned list.
+     */
+    @Query("DELETE FROM screenshots WHERE id IN (:ids)")
+    suspend fun deleteScreenshotRows(ids: List<Long>): Int
 
     /**
      * Rolls rows out of the free window atomically, so a crash can never leave a
@@ -1138,25 +1154,37 @@ interface ScreenshotDao {
     suspend fun olderThan(olderThan: Long): List<ScreenshotEntity>
 
     /*
-     * pagedDeleted and observeDeletedCount lived here to back a "Recently deleted"
-     * browser that was never built, and had no callers.
+     * pagedDeleted and observeDeletedCount once existed for a deleted-items browser
+     * that was never built, and had no callers.
      *
-     * The soft-delete window itself is real and still in use: the shelf's delete
-     * trashes the file rather than destroying it, keeps the row for
-     * RECOVERY_WINDOW_SECONDS, and offers an undo that restores both halves;
-     * purgeDeletedBefore expires the rows on reconcile. What did not exist was any
-     * screen to browse that window after the undo snackbar had gone — so these two
-     * queries were the appearance of a feature rather than the feature.
+     * Hidden retention is still real: shelf/Find deletion bins MediaStore files,
+     * retains rows for RECOVERY_WINDOW_SECONDS, and offers immediate undo. Reconcile
+     * expires them later. There is no screen to browse retained rows after the undo
+     * snackbar closes, so query APIs suggesting otherwise would misstate the product.
      *
-     * Reinstate them with the screen, not before.
+     * Reinstate them only together with an actual browser.
      */
 
     @Query("SELECT * FROM screenshots WHERE id IN (:ids)")
     suspend fun byIds(ids: List<Long>): List<ScreenshotEntity>
 
-    /** Hard-removes rows after their file has actually been deleted. */
-    @Query("DELETE FROM screenshots WHERE id IN (:ids)")
-    suspend fun hardDelete(ids: List<Long>): Int
+    /**
+     * Permanently removes exactly the requested rows and their standalone FTS data.
+     *
+     * Counts come from SQLite's affected-row result rather than the input size, so
+     * duplicate, missing, and already-deleted ids cannot inflate the result.
+     */
+    @Transaction
+    suspend fun hardDelete(ids: List<Long>): Int {
+        if (ids.isEmpty()) return 0
+
+        var removed = 0
+        ids.chunked(SQL_ID_CHUNK).forEach { chunk ->
+            deleteTextFor(chunk)
+            removed += deleteScreenshotRows(chunk)
+        }
+        return removed
+    }
 
     /**
      * Watermark source. Restricted to MEDIA_STORE rows: picker imports are

@@ -76,6 +76,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.paging.compose.collectAsLazyPagingItems
 import androidx.paging.compose.itemKey
 import coil3.compose.AsyncImage
+import com.shelfie.core.designsystem.action.ActionResult
+import com.shelfie.core.designsystem.action.ScreenshotActionLauncher
 import com.shelfie.core.designsystem.category.icon
 import com.shelfie.core.designsystem.category.labelRes
 import com.shelfie.core.designsystem.component.EmptyState
@@ -83,8 +85,10 @@ import com.shelfie.core.designsystem.component.HighlightedText
 import com.shelfie.core.designsystem.component.ScreenshotTile
 import com.shelfie.core.designsystem.component.ShelfChip
 import com.shelfie.core.model.Screenshot
+import com.shelfie.core.model.ScreenshotAction
 import com.shelfie.core.model.SearchQuery
 import com.shelfie.core.model.ShelfFilter
+import kotlinx.coroutines.launch
 
 /**
  * The Find tab: folders and categories to browse, plus search.
@@ -152,7 +156,11 @@ fun SearchScreen(
     }
 
     val context = LocalContext.current
+    val actionLauncher = remember(context) { ScreenshotActionLauncher(context) }
     val snackbarHostState = remember { SnackbarHostState() }
+    val copiedLabel = stringResource(com.shelfie.core.designsystem.R.string.copied)
+    val nothingToCopyLabel =
+        stringResource(com.shelfie.core.designsystem.R.string.nothing_to_copy)
     val scope = rememberCoroutineScope()
 
     val deleteLauncher = rememberLauncherForActivityResult(
@@ -295,6 +303,24 @@ fun SearchScreen(
         focusManager.clearFocus()
         onScreenshotClick(id)
     }
+    val launchTileAction: (Screenshot, ScreenshotAction) -> Unit = { screenshot, action ->
+        scope.launch {
+            val result = performFindTileAction(
+                screenshot = screenshot,
+                action = action,
+                loadText = viewModel::textFor,
+                launch = { persistedAction, primaryValue, fullText ->
+                    actionLauncher.launch(
+                        action = persistedAction,
+                        primaryValue = primaryValue,
+                        fullText = fullText,
+                    )
+                },
+            )
+            result.messageOrNull(copiedLabel, nothingToCopyLabel)
+                ?.let { snackbarHostState.showSnackbar(it) }
+        }
+    }
 
     Box(modifier = modifier.fillMaxSize()) {
     Column(modifier = Modifier.fillMaxSize()) {
@@ -402,7 +428,9 @@ fun SearchScreen(
                                             viewModel.selection.onToggle(screenshot.id)
                                         }
                                     },
-                                    onAction = {},
+                                    onAction = { action ->
+                                        launchTileAction(screenshot, action)
+                                    },
                                     folder = browsingFolder,
                                     onLongClick = {
                                         viewModel.selection.onLongPress(screenshot.id)
@@ -1004,6 +1032,23 @@ private fun SearchResultRow(
             }
         }
     }
+}
+
+internal suspend fun performFindTileAction(
+    screenshot: Screenshot,
+    action: ScreenshotAction,
+    loadText: suspend (Long) -> String?,
+    launch: (ScreenshotAction, String?, String?) -> ActionResult,
+): ActionResult = launch(action, screenshot.primaryValue, loadText(screenshot.id))
+
+private fun ActionResult.messageOrNull(
+    copiedLabel: String,
+    nothingToCopy: String,
+): String? = when (this) {
+    is ActionResult.Failed -> message
+    is ActionResult.Copied -> if (showConfirmation) copiedLabel else null
+    ActionResult.NothingToDo -> nothingToCopy
+    ActionResult.Launched -> null
 }
 
 private const val FIND_GRID_COLUMNS = 2

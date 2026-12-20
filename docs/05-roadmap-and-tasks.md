@@ -73,7 +73,7 @@ Effort is in ideal focused days for one experienced Android developer.
 |---|---|---|---|
 | 4.1 | Duplicate + blur detection (perceptual hash, Laplacian variance) | `:core:classify` quality analysis | Correctly groups known duplicate set |
 | 4.2 | Cleanup screen: cards, preview-before-delete, MB reclaimed, `createDeleteRequest` | **`:feature:cleanup`** | Bulk delete works on Android 10–16 incl. user-declines path |
-| 4.3 | 30-day Recently Deleted holding area | `:feature:cleanup` | Restore works; auto-purges at 30 days |
+| 4.3 | 30-day hidden-row retention for shelf/Find undo (no standalone browser) | `:core:media` | Immediate undo works; picker files and rows auto-purge together |
 | 4.4 | Glance widget (search box + last 3) + Quick Settings tile | **`:feature:widget`** | Widget updates within 5s of new screenshot |
 | 4.5 | Share-sheet intent filter for images | `:app` manifest | Sharing an image into Shelfie indexes it |
 

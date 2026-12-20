@@ -19,6 +19,9 @@ import com.shelfie.core.model.CategorySource
 import com.shelfie.core.model.IndexState
 import com.shelfie.core.model.ScreenshotAction
 import com.shelfie.core.model.ScreenshotCategory
+import com.shelfie.core.model.ScreenshotSource
+import com.shelfie.core.ocr.BitmapDecoder
+import com.shelfie.core.ocr.ThumbnailStore
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -79,6 +82,14 @@ class ScreenshotRepositoryRuleMutationTest {
             accessChecker = accessChecker,
             recoveryBarrier = IndexRecoveryBarrier(dao),
             ruleMutationCoordinator = ruleMutationCoordinator,
+            deleter = ScreenshotDeleter(
+                dao = dao,
+                requestFactory = AndroidMediaStoreRequestFactory(context.contentResolver),
+                thumbnailStore = ThumbnailStore(
+                    context = context,
+                    bitmapDecoder = BitmapDecoder(context.contentResolver),
+                ),
+            ),
         )
     }
 
@@ -442,6 +453,35 @@ class ScreenshotRepositoryRuleMutationTest {
         assertThat(preview.matchingCount).isEqualTo(1)
         assertThat(preview.scannedCount).isEqualTo(2_000)
         assertThat(preview.isLimited).isTrue()
+    }
+
+    @Test
+    fun `reconcile reports picker expiry even when MediaStore access is denied`() = runTest {
+        val id = dao.insertDiscovered(
+            ScreenshotEntity(
+                mediaStoreId = -99L,
+                uri = File(temporaryFolder.root, "missing-picker.jpg").absolutePath,
+                displayName = "expired-picker.jpg",
+                relativePath = "",
+                dateAdded = 1,
+                sizeBytes = 100,
+                width = 10,
+                height = 10,
+                isDeleted = true,
+                deletedAt = 1,
+                source = ScreenshotSource.PICKER,
+                localThumbnailPath = File(temporaryFolder.root, "missing-picker.jpg").absolutePath,
+            ),
+        )
+        dao.putText(ScreenshotTextEntity(id, "expired private OCR"))
+
+        val report = repository.reconcile(nowSeconds = 30L * 24 * 60 * 60 + 2)
+
+        assertThat(report).isEqualTo(
+            ReconcileReport.Completed(discovered = 0, pruned = 0, purged = 1),
+        )
+        assertThat(dao.entityById(id)).isNull()
+        assertThat(dao.textFor(id)).isNull()
     }
 
     private suspend fun insert(

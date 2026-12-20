@@ -2,6 +2,8 @@ package com.shelfie.core.media.di
 
 import com.shelfie.core.classify.EntityExtractor
 import com.shelfie.core.classify.ScreenshotClassifier
+import com.shelfie.core.media.AndroidMediaStoreRequestFactory
+import com.shelfie.core.media.MediaStoreRequestFactory
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -16,4 +18,10 @@ object MediaModule {
     @Singleton
     fun provideScreenshotClassifier(): ScreenshotClassifier =
         ScreenshotClassifier(extractor = EntityExtractor)
+
+    @Provides
+    @Singleton
+    fun provideMediaStoreRequestFactory(
+        factory: AndroidMediaStoreRequestFactory,
+    ): MediaStoreRequestFactory = factory
 }

@@ -169,7 +169,7 @@ Ranked by likelihood in this specific app:
 2. **ANR from MediaStore query on main thread** → all cursor work on `Dispatchers.IO`, always
 3. **`SecurityException` after permission revoked mid-session** → re-check permission at every access point; never cache the granted state
 4. **Stale `MediaStore` IDs** (user deleted the file elsewhere) → treat every file read as fallible; prune orphaned rows on reconcile
-5. **`RecoverableSecurityException` on delete (Android 10+)** → use `MediaStore.createDeleteRequest`, handle the user declining
+5. **Media deletion requiring user consent (Android 11+)** → use `MediaStore.createDeleteRequest`, handle the user declining; keep Android 10 and below index-only without broad write access
 6. **Room migration failures** → explicit `Migration` classes with tested paths; never `fallbackToDestructiveMigration` in production (it silently wipes user data)
 7. **ML Kit model unavailable / download pending** → surface "preparing" state, retry with backoff, never crash
 8. **Worker exceeding its execution window** → chunk to 50, checkpoint, return `Result.retry()`

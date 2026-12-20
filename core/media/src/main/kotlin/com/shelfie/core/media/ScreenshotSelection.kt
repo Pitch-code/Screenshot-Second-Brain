@@ -69,10 +69,10 @@ class ScreenshotSelection(
     /**
      * Deletes the selection, in two stages.
      *
-     * Rows are soft-deleted first so they leave the grid at once and land in the
-     * 30-day Recently Deleted window, then the system is asked to confirm. Declining
-     * restores them, so cancelling genuinely cancels rather than leaving the index and
-     * the gallery disagreeing.
+     * Rows are hidden first so they leave the grid at once and remain available to
+     * the immediate undo snackbar. Android is then asked to move MediaStore files to
+     * its bin. Declining restores the rows, so cancelling genuinely cancels rather
+     * than leaving the index and gallery disagreeing.
      *
      * Trashes rather than destroys, so [undo] has something real to restore.
      */
@@ -113,8 +113,8 @@ class ScreenshotSelection(
     }
 
     /**
-     * Puts back what was just deleted: the rows return from Recently Deleted, and the
-     * files come back out of the system bin.
+     * Restores what was just hidden: Shelfie shows the rows again, and Android takes
+     * MediaStore files back out of its bin.
      *
      * The second half needs its own confirmation on Android 11+, which is unavoidable
      * — taking files out of the bin is as much a media change as putting them in.
