@@ -273,6 +273,38 @@ class IndexQueueCorrectnessTest {
     }
 
     @Test
+    fun `undo of hidden active claim is pending and rejects delayed commit`() = runTest {
+        val id = insert()
+        assertThat(dao.claimForIndexing(id)).isEqualTo(1)
+
+        dao.softDelete(listOf(id), deletedAt = 123)
+        assertThat(dao.restore(listOf(id))).isEqualTo(1)
+        assertThat(row(id).indexState).isEqualTo(IndexState.PENDING)
+
+        val committed = dao.saveIndexResult(
+            screenshotId = id,
+            text = "delayed OCR after undo",
+            category = ScreenshotCategory.DOCUMENTS,
+            confidence = 0.9f,
+            categorySource = CategorySource.AUTOMATIC_TEXT,
+            categoryScore = 8f,
+            categoryMargin = 5f,
+            matchedRuleId = null,
+            classifierVersion = 1,
+            primaryValue = null,
+            primaryAction = null,
+            perceptualHash = null,
+            blurScore = null,
+            indexedAt = 1_800_000_300L,
+        )
+
+        assertThat(committed).isFalse()
+        assertThat(row(id).indexState).isEqualTo(IndexState.PENDING)
+        assertThat(dao.textFor(id)).isNull()
+        assertThat(dao.claimForIndexing(id)).isEqualTo(1)
+    }
+
+    @Test
     fun `aggregate progress query matches queue state semantics`() = runTest {
         insert(state = IndexState.INDEXED)
         insert(state = IndexState.PENDING)

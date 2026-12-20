@@ -8,6 +8,7 @@ import com.shelfie.core.database.dao.SQL_ID_CHUNK
 import com.shelfie.core.database.dao.ScreenshotDao
 import com.shelfie.core.database.entity.ScreenshotEntity
 import com.shelfie.core.database.entity.ScreenshotTextEntity
+import com.shelfie.core.model.IndexState
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Before
@@ -252,6 +253,28 @@ class DeletionIntegrityTest {
         assertThat(dao.entityById(ids.first())?.isDeleted).isFalse()
         assertThat(dao.entityById(ids[SQL_ID_CHUNK])?.isDeleted).isFalse()
         assertThat(dao.entityById(ids.last())?.isDeleted).isFalse()
+    }
+
+    @Test
+    fun `restoring hidden active claims always returns them to pending`() = runTest {
+        suspend fun activeRow(): Long = dao.insertDiscovered(
+            entity(nextMediaStoreId++).copy(indexState = IndexState.IN_PROGRESS),
+        )
+
+        val ordinary = activeRow()
+        dao.softDelete(listOf(ordinary), deletedAt = 123)
+        assertThat(dao.restore(listOf(ordinary))).isEqualTo(1)
+        assertThat(dao.entityById(ordinary)?.indexState).isEqualTo(IndexState.PENDING)
+
+        val staged = activeRow()
+        dao.stagePermanentConfirmation(listOf(staged))
+        assertThat(dao.restoreConfirmationStaged(listOf(staged))).isEqualTo(1)
+        assertThat(dao.entityById(staged)?.indexState).isEqualTo(IndexState.PENDING)
+
+        val pending = activeRow()
+        dao.markPermanentDeletionPending(listOf(pending))
+        assertThat(dao.restorePermanentDeletionPending(listOf(pending))).isEqualTo(1)
+        assertThat(dao.entityById(pending)?.indexState).isEqualTo(IndexState.PENDING)
     }
 
     private suspend fun insertWithText(

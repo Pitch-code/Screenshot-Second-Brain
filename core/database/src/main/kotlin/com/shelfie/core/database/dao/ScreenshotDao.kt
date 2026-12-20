@@ -598,7 +598,12 @@ interface ScreenshotDao {
     @Query(
         """
         UPDATE screenshots
-        SET is_deleted = 0, deleted_at = NULL
+        SET is_deleted = 0,
+            deleted_at = NULL,
+            index_state = CASE
+                WHEN index_state = 'IN_PROGRESS' THEN 'PENDING'
+                ELSE index_state
+            END
         WHERE id IN (:ids) AND deleted_at = $CONFIRMATION_STAGED_AT
         """,
     )
@@ -617,7 +622,12 @@ interface ScreenshotDao {
     @Query(
         """
         UPDATE screenshots
-        SET is_deleted = 0, deleted_at = NULL
+        SET is_deleted = 0,
+            deleted_at = NULL,
+            index_state = CASE
+                WHEN index_state = 'IN_PROGRESS' THEN 'PENDING'
+                ELSE index_state
+            END
         WHERE id IN (:ids)
           AND deleted_at NOT IN (
             $LEGACY_MEDIA_TOMBSTONE_DELETED_AT,
@@ -667,7 +677,12 @@ interface ScreenshotDao {
     @Query(
         """
         UPDATE screenshots
-        SET is_deleted = 0, deleted_at = NULL
+        SET is_deleted = 0,
+            deleted_at = NULL,
+            index_state = CASE
+                WHEN index_state = 'IN_PROGRESS' THEN 'PENDING'
+                ELSE index_state
+            END
         WHERE id IN (:ids) AND deleted_at = $PERMANENT_DELETION_PENDING_AT
         """,
     )
