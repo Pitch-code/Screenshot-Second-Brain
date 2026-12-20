@@ -262,6 +262,21 @@ class ScreenshotIndexerOwnershipTest {
     }
 
     @Test
+    fun `hard delete while OCR is delayed rejects stale commit without restoring FTS`() = runTest {
+        val recognizer = PausingRecognizer(text = "delayed private OCR")
+        val entity = insertFixture()
+        val indexing = async { indexer(recognizer).index(entity) }
+
+        recognizer.awaitStarted()
+        assertThat(dao.hardDelete(listOf(entity.id))).isEqualTo(1)
+        recognizer.resume()
+
+        assertThat(indexing.await()).isEqualTo(IndexOutcome.Stale)
+        assertThat(dao.entityById(entity.id)).isNull()
+        assertThat(dao.textFor(entity.id)).isNull()
+    }
+
+    @Test
     fun `cancellation requeues claim and still recycles bitmap`() = runTest {
         val recognizer = RecordingRecognizer(cancel = true)
         val indexer = indexer(recognizer)

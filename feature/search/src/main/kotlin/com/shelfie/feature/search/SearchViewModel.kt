@@ -479,17 +479,34 @@ class SearchViewModel @Inject constructor(
         }
     }
 
-    private fun folderFinalizationFailureMessage(
+    internal fun folderFinalizationFailureMessage(
         outcome: PermanentDeletionOutcome,
         confirmedMediaDeletion: Boolean,
     ): UiMessage = when {
         confirmedMediaDeletion && outcome.hiddenForRetryCount > 0 ->
             UiMessage.Text(R.string.find_folder_index_finalize_failed)
 
-        outcome.removedCount > 0 -> UiMessage.Plural(
+        outcome.indexOnlyRemovedCount > 0 && outcome.permanentlyDeletedCount > 0 ->
+            UiMessage.Plural(
+                R.plurals.find_folder_partial_mixed_delete_failed,
+                outcome.failedCount,
+                listOf(
+                    outcome.permanentlyDeletedCount,
+                    outcome.indexOnlyRemovedCount,
+                    outcome.failedCount,
+                ),
+            )
+
+        outcome.indexOnlyRemovedCount > 0 -> UiMessage.Plural(
+            R.plurals.find_folder_partial_remove_failed,
+            outcome.failedCount,
+            listOf(outcome.indexOnlyRemovedCount, outcome.failedCount),
+        )
+
+        outcome.permanentlyDeletedCount > 0 -> UiMessage.Plural(
             R.plurals.find_folder_partial_delete_failed,
             outcome.failedCount,
-            listOf(outcome.removedCount, outcome.failedCount),
+            listOf(outcome.permanentlyDeletedCount, outcome.failedCount),
         )
 
         else -> UiMessage.Text(R.string.find_folder_delete_failed)

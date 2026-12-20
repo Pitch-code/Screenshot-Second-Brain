@@ -32,7 +32,8 @@ class PickerImporter @Inject constructor(
     private val contentResolver: ContentResolver,
     private val thumbnailStore: ThumbnailStore,
     private val bitmapDecoder: BitmapDecoder,
-    private val coordinator: IndexCoordinator,
+    private val indexCoordinator: IndexCoordinator,
+    private val mediaMutationCoordinator: MediaMutationCoordinator,
 ) {
 
     /**
@@ -46,46 +47,48 @@ class PickerImporter @Inject constructor(
     suspend fun import(uris: List<Uri>): Int = withContext(Dispatchers.IO) {
         if (uris.isEmpty()) return@withContext 0
 
-        var imported = 0
-        coordinator.prepareAndIndexCandidates(prepare = {
-            val candidates = mutableListOf<ScreenshotEntity>()
+        mediaMutationCoordinator.withMutationLock {
+            var imported = 0
+            indexCoordinator.prepareAndIndexCandidates(prepare = {
+                val candidates = mutableListOf<ScreenshotEntity>()
 
-            // Copying and row reactivation deliberately happen inside the same
-            // coordinator lock as OCR. An older owner must finish before these
-            // bytes are replaced, and the refreshed row is indexed before another
-            // consumer can claim it.
-            for (uri in uris) {
-                val entity = buildEntity(uri) ?: continue
+                // The media-mutation lock is outside the indexing lock. It covers
+                // replacing the local copy, reactivating/inserting its row, and the
+                // complete candidate pass. Expiry therefore observes either the old
+                // deleted item or the fully re-imported item, never an in-between mix.
+                for (uri in uris) {
+                    val entity = buildEntity(uri) ?: continue
 
-                val rowId = try {
-                    dao.insertDiscovered(entity)
-                } catch (error: CancellationException) {
-                    throw error
-                } catch (_: Throwable) {
-                    continue
-                }
-
-                val candidate = if (rowId > 0L) {
-                    entity.copy(id = rowId)
-                } else {
-                    // Re-picking is an explicit request to use these bytes again.
-                    // Reactivation restores visibility/retries, clears stale FTS,
-                    // and returns the retained category ownership from Room.
-                    try {
-                        dao.reactivatePicker(entity) ?: continue
+                    val rowId = try {
+                        dao.insertDiscovered(entity)
                     } catch (error: CancellationException) {
                         throw error
                     } catch (_: Throwable) {
                         continue
                     }
-                }
 
-                candidates += candidate
-                imported++
-            }
-            candidates
-        })
-        imported
+                    val candidate = if (rowId > 0L) {
+                        entity.copy(id = rowId)
+                    } else {
+                        // Re-picking is an explicit request to use these bytes again.
+                        // Reactivation restores visibility/retries, clears stale FTS,
+                        // and returns the retained category ownership from Room.
+                        try {
+                            dao.reactivatePicker(entity) ?: continue
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (_: Throwable) {
+                            continue
+                        }
+                    }
+
+                    candidates += candidate
+                    imported++
+                }
+                candidates
+            })
+            imported
+        }
     }
 
     private suspend fun buildEntity(uri: Uri): ScreenshotEntity? {

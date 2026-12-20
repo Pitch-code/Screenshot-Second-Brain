@@ -56,22 +56,25 @@ class PrimaryActionPersistenceTest {
                 height = 2400,
             ),
         )
-        dao.saveIndexResult(
-            screenshotId = id,
-            text = text,
-            category = classification.category,
-            confidence = classification.confidence.toFloat(),
-            categorySource = classification.source,
-            categoryScore = classification.rawScore.toFloat(),
-            categoryMargin = classification.scoreMargin.toFloat(),
-            matchedRuleId = classification.matchedRuleId,
-            classifierVersion = classification.classifierVersion,
-            primaryValue = classification.primaryValue,
-            primaryAction = classification.primaryAction,
-            perceptualHash = null,
-            blurScore = null,
-            indexedAt = 1_700_000_001,
-        )
+        assertThat(dao.claimForIndexing(id)).isEqualTo(1)
+        assertThat(
+            dao.saveIndexResult(
+                screenshotId = id,
+                text = text,
+                category = classification.category,
+                confidence = classification.confidence.toFloat(),
+                categorySource = classification.source,
+                categoryScore = classification.rawScore.toFloat(),
+                categoryMargin = classification.scoreMargin.toFloat(),
+                matchedRuleId = classification.matchedRuleId,
+                classifierVersion = classification.classifierVersion,
+                primaryValue = classification.primaryValue,
+                primaryAction = classification.primaryAction,
+                perceptualHash = null,
+                blurScore = null,
+                indexedAt = 1_700_000_001,
+            ),
+        ).isTrue()
 
         val entity = checkNotNull(dao.entityById(id))
         val tileModel = entity.toDomain()

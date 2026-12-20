@@ -18,10 +18,12 @@ import com.shelfie.core.datastore.ShelfiePreferences
 import com.shelfie.core.datastore.UserRuleStore
 import com.shelfie.core.designsystem.component.UiMessage
 import com.shelfie.core.media.MediaAccessChecker
+import com.shelfie.core.media.MediaMutationCoordinator
 import com.shelfie.core.media.MediaStoreRequestFactory
 import com.shelfie.core.media.MediaStoreScreenshotSource
 import com.shelfie.core.media.PickerFileDeletionBoundary
 import com.shelfie.core.media.PickerFileDeletionResult
+import com.shelfie.core.media.PermanentDeletionOutcome
 import com.shelfie.core.media.RuleMutationCoordinator
 import com.shelfie.core.media.ScreenshotDeleter
 import com.shelfie.core.media.ScreenshotRepository
@@ -85,6 +87,7 @@ class FolderDeletionFailureTest {
             dao = dao,
             requestFactory = TestRequestFactory(context),
             pickerFiles = PickerFileDeletionBoundary { pickerDeletionResult },
+            mediaMutationCoordinator = MediaMutationCoordinator(),
         )
         val repository = ScreenshotRepository(
             dao = dao,
@@ -244,6 +247,46 @@ class FolderDeletionFailureTest {
             assertThat(dao.screenshotIdsInFolders(listOf(mediaFolderId)))
                 .containsExactly(mediaId)
         }
+
+    @Test
+    fun `legacy partial failure says removed from Shelfie because files remain`() {
+        val message = viewModel.folderFinalizationFailureMessage(
+            outcome = PermanentDeletionOutcome(
+                removedCount = 2,
+                failedCount = 1,
+                indexOnlyRemovedCount = 2,
+            ),
+            confirmedMediaDeletion = false,
+        ) as UiMessage.Plural
+
+        assertThat(message).isEqualTo(
+            UiMessage.Plural(
+                resId = R.plurals.find_folder_partial_remove_failed,
+                quantity = 1,
+                args = listOf(2, 1),
+            ),
+        )
+    }
+
+    @Test
+    fun `mixed legacy partial failure distinguishes deleted files from retained files`() {
+        val message = viewModel.folderFinalizationFailureMessage(
+            outcome = PermanentDeletionOutcome(
+                removedCount = 3,
+                failedCount = 2,
+                indexOnlyRemovedCount = 2,
+            ),
+            confirmedMediaDeletion = false,
+        ) as UiMessage.Plural
+
+        assertThat(message).isEqualTo(
+            UiMessage.Plural(
+                resId = R.plurals.find_folder_partial_mixed_delete_failed,
+                quantity = 2,
+                args = listOf(1, 2, 2),
+            ),
+        )
+    }
 
     @Test
     fun `folder read failure keeps selection and reaches snackbar feedback`() =

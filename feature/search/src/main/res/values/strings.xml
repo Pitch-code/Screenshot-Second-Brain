@@ -47,6 +47,14 @@
         <item quantity="one">Deleted %1$d. Shelfie could not finish 1 screenshot. The folders were kept so you can retry.</item>
         <item quantity="other">Deleted %1$d. Shelfie could not finish %2$d screenshots. The folders were kept so you can retry.</item>
     </plurals>
+    <plurals name="find_folder_partial_remove_failed">
+        <item quantity="one">Removed %1$d from Shelfie; those files remain on this device. Shelfie could not finish 1 screenshot. The folders were kept so you can retry.</item>
+        <item quantity="other">Removed %1$d from Shelfie; those files remain on this device. Shelfie could not finish %2$d screenshots. The folders were kept so you can retry.</item>
+    </plurals>
+    <plurals name="find_folder_partial_mixed_delete_failed">
+        <item quantity="one">Deleted %1$d and removed %2$d from Shelfie; those %2$d files remain on this device. Shelfie could not finish 1 screenshot. The folders were kept so you can retry.</item>
+        <item quantity="other">Deleted %1$d and removed %2$d from Shelfie; those %2$d files remain on this device. Shelfie could not finish %3$d screenshots. The folders were kept so you can retry.</item>
+    </plurals>
     <string name="find_folder_index_finalize_failed">The media files were deleted, but Shelfie could not finish its index. The broken rows remain hidden and the folders stay selected for retry.</string>
     <string name="find_folder_remove_failed">The screenshots were handled, but Shelfie could not remove the folders. The folders stay selected so you can retry.</string>
     <string name="find_folder_restore_failed">Nothing was deleted, but Shelfie could not restore the staged rows yet. The folders stay selected for retry.</string>

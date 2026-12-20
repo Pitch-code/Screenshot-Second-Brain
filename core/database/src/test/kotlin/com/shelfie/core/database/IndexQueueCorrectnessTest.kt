@@ -179,22 +179,24 @@ class IndexQueueCorrectnessTest {
         val id = insert(state = IndexState.IN_PROGRESS)
         dao.setLastError(id, "old failure")
 
-        dao.saveIndexResult(
-            screenshotId = id,
-            text = "₹250 paid",
-            category = ScreenshotCategory.PAYMENTS,
-            confidence = 0.85f,
-            categorySource = CategorySource.AUTOMATIC_TEXT,
-            categoryScore = 7f,
-            categoryMargin = 4f,
-            matchedRuleId = null,
-            classifierVersion = 1,
-            primaryValue = "₹250",
-            primaryAction = ScreenshotAction.COPY_TEXT,
-            perceptualHash = "0123456789abcdef",
-            blurScore = 42.5f,
-            indexedAt = 1_800_000_000L,
-        )
+        assertThat(
+            dao.saveIndexResult(
+                screenshotId = id,
+                text = "₹250 paid",
+                category = ScreenshotCategory.PAYMENTS,
+                confidence = 0.85f,
+                categorySource = CategorySource.AUTOMATIC_TEXT,
+                categoryScore = 7f,
+                categoryMargin = 4f,
+                matchedRuleId = null,
+                classifierVersion = 1,
+                primaryValue = "₹250",
+                primaryAction = ScreenshotAction.COPY_TEXT,
+                perceptualHash = "0123456789abcdef",
+                blurScore = 42.5f,
+                indexedAt = 1_800_000_000L,
+            ),
+        ).isTrue()
 
         val saved = row(id)
         assertThat(dao.textFor(id)).isEqualTo("₹250 paid")
@@ -214,25 +216,60 @@ class IndexQueueCorrectnessTest {
 
         // Best-effort quality can fail transiently during a later re-index. Null
         // replacements must preserve the last valid cleanup metadata.
-        dao.saveIndexResult(
+        assertThat(dao.requeueAllIndexed()).isEqualTo(1)
+        assertThat(dao.claimForIndexing(id)).isEqualTo(1)
+        assertThat(
+            dao.saveIndexResult(
+                screenshotId = id,
+                text = "₹250 paid again",
+                category = ScreenshotCategory.PAYMENTS,
+                confidence = 0.9f,
+                categorySource = CategorySource.AUTOMATIC_TEXT,
+                categoryScore = 8f,
+                categoryMargin = 5f,
+                matchedRuleId = null,
+                classifierVersion = 1,
+                primaryValue = "₹250",
+                primaryAction = ScreenshotAction.COPY_TEXT,
+                perceptualHash = null,
+                blurScore = null,
+                indexedAt = 1_800_000_100L,
+            ),
+        ).isTrue()
+        val reindexed = row(id)
+        assertThat(reindexed.perceptualHash).isEqualTo("0123456789abcdef")
+        assertThat(reindexed.blurScore).isEqualTo(42.5f)
+    }
+
+    @Test
+    fun `delayed index result cannot recreate FTS after hard delete`() = runTest {
+        val id = insert()
+        dao.putText(ScreenshotTextEntity(id, "old OCR"))
+        assertThat(dao.claimForIndexing(id)).isEqualTo(1)
+
+        assertThat(dao.hardDelete(listOf(id))).isEqualTo(1)
+        assertThat(dao.textFor(id)).isNull()
+
+        val committed = dao.saveIndexResult(
             screenshotId = id,
-            text = "₹250 paid again",
-            category = ScreenshotCategory.PAYMENTS,
+            text = "delayed OCR",
+            category = ScreenshotCategory.DOCUMENTS,
             confidence = 0.9f,
             categorySource = CategorySource.AUTOMATIC_TEXT,
             categoryScore = 8f,
             categoryMargin = 5f,
             matchedRuleId = null,
             classifierVersion = 1,
-            primaryValue = "₹250",
-            primaryAction = ScreenshotAction.COPY_TEXT,
+            primaryValue = null,
+            primaryAction = null,
             perceptualHash = null,
             blurScore = null,
-            indexedAt = 1_800_000_100L,
+            indexedAt = 1_800_000_200L,
         )
-        val reindexed = row(id)
-        assertThat(reindexed.perceptualHash).isEqualTo("0123456789abcdef")
-        assertThat(reindexed.blurScore).isEqualTo(42.5f)
+
+        assertThat(committed).isFalse()
+        assertThat(dao.entityById(id)).isNull()
+        assertThat(dao.textFor(id)).isNull()
     }
 
     @Test

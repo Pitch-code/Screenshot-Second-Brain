@@ -56,7 +56,12 @@ class ScreenshotDeletionLifecycleTest {
         pickerFiles = ConfigurablePickerFileDeletion(
             ThumbnailPickerFileDeletionBoundary(thumbnailStore),
         )
-        deleter = ScreenshotDeleter(dao, requestFactory, pickerFiles)
+        deleter = ScreenshotDeleter(
+            dao,
+            requestFactory,
+            pickerFiles,
+            MediaMutationCoordinator(),
+        )
         thumbnailDirectory = File(context.filesDir, "picked_thumbnails")
         thumbnailDirectory.deleteRecursively()
         thumbnailDirectory.mkdirs()

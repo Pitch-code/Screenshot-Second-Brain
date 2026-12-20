@@ -116,8 +116,12 @@ interface ScreenshotDao {
 
     /**
      * Persists searchable text, classification, action, and quality in one
-     * transaction. Process death cannot expose text without its row metadata or
-     * mark a row indexed before its text exists.
+     * transaction, but only while this caller still owns a live indexing claim.
+     *
+     * The guarded row update deliberately runs before the FTS insert. A missing,
+     * deleted, reactivated, or otherwise superseded row returns false without
+     * creating standalone searchable text. If the later FTS write fails, Room rolls
+     * the row update back with the rest of this transaction.
      */
     @Transaction
     suspend fun saveIndexResult(
@@ -135,9 +139,8 @@ interface ScreenshotDao {
         perceptualHash: String?,
         blurScore: Float?,
         indexedAt: Long,
-    ) {
-        putText(ScreenshotTextEntity(screenshotId = screenshotId, text = text))
-        markIndexed(
+    ): Boolean {
+        val committed = markIndexed(
             id = screenshotId,
             category = category,
             confidence = confidence,
@@ -152,6 +155,10 @@ interface ScreenshotDao {
             blurScore = blurScore,
             indexedAt = indexedAt,
         )
+        if (committed != 1) return false
+
+        putText(ScreenshotTextEntity(screenshotId = screenshotId, text = text))
+        return true
     }
 
     // -------------------------------------------------------------- diagnostics
@@ -241,6 +248,8 @@ interface ScreenshotDao {
             -- and the diagnostics panel reported long-fixed problems as current.
             last_error = NULL
         WHERE id = :id
+          AND is_deleted = 0
+          AND index_state = 'IN_PROGRESS'
         """,
     )
     suspend fun markIndexed(
@@ -257,7 +266,7 @@ interface ScreenshotDao {
         perceptualHash: String?,
         blurScore: Float?,
         indexedAt: Long,
-    )
+    ): Int
 
     /**
      * Atomically claims one eligible row for indexing.

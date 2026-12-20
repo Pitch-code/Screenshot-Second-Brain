@@ -98,6 +98,7 @@ class ScreenshotRepositoryRuleMutationTest {
                         bitmapDecoder = BitmapDecoder(context.contentResolver),
                     ),
                 ),
+                mediaMutationCoordinator = MediaMutationCoordinator(),
             ),
         )
     }
@@ -545,6 +546,7 @@ class ScreenshotRepositoryRuleMutationTest {
             dao = dao,
             requestFactory = AndroidMediaStoreRequestFactory(context.contentResolver),
             pickerFiles = PickerFileDeletionBoundary { PickerFileDeletionResult.DELETED },
+            mediaMutationCoordinator = MediaMutationCoordinator(),
         )
         val isolatedRepository = ScreenshotRepository(
             dao = dao,
@@ -595,6 +597,7 @@ class ScreenshotRepositoryRuleMutationTest {
             dao = dao,
             requestFactory = AndroidMediaStoreRequestFactory(context.contentResolver),
             pickerFiles = PickerFileDeletionBoundary { PickerFileDeletionResult.RETAINED },
+            mediaMutationCoordinator = MediaMutationCoordinator(),
         )
         val isolatedRepository = ScreenshotRepository(
             dao = dao,
@@ -686,6 +689,7 @@ class ScreenshotRepositoryRuleMutationTest {
             dao = dao,
             requestFactory = AndroidMediaStoreRequestFactory(context.contentResolver),
             pickerFiles = PickerFileDeletionBoundary { PickerFileDeletionResult.RETAINED },
+            mediaMutationCoordinator = MediaMutationCoordinator(),
         )
         val isolatedRepository = ScreenshotRepository(
             dao = dao,

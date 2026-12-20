@@ -16,8 +16,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -35,21 +33,19 @@ class ScreenshotDeleter @Inject constructor(
     private val dao: ScreenshotDao,
     private val requestFactory: MediaStoreRequestFactory,
     private val pickerFiles: PickerFileDeletionBoundary,
+    private val mediaMutationCoordinator: MediaMutationCoordinator,
 ) {
-
-    /** Serialises filesystem and row mutations, which cannot share one SQL transaction. */
-    private val mutationMutex = Mutex()
 
     /** Hides rows for the shelf/Find undo flow and later expiry. */
     suspend fun moveToRecentlyDeleted(ids: List<Long>) = withContext(Dispatchers.IO) {
-        mutationMutex.withLock {
+        mediaMutationCoordinator.withMutationLock {
             dao.softDelete(ids, System.currentTimeMillis() / 1000)
         }
     }
 
     /** Restores ordinary undo-retention rows, never permanent tombstones or pending rows. */
     suspend fun restore(ids: List<Long>): Int = withContext(Dispatchers.IO) {
-        mutationMutex.withLock {
+        mediaMutationCoordinator.withMutationLock {
             val requested = ids.distinct()
             dao.restore(requested)
             val remainingHidden = rowsByIds(requested).count { it.isDeleted }
@@ -64,7 +60,7 @@ class ScreenshotDeleter @Inject constructor(
      */
     suspend fun restoreCancelledConfirmation(ids: List<Long>): Int =
         withContext(Dispatchers.IO) {
-            mutationMutex.withLock {
+            mediaMutationCoordinator.withMutationLock {
                 val requested = ids.distinct()
                 dao.restoreConfirmationStaged(requested)
                 val remainingHidden = rowsByIds(requested).count { it.isDeleted }
@@ -82,18 +78,18 @@ class ScreenshotDeleter @Inject constructor(
      */
     suspend fun beginCleanup(ids: List<Long>): CleanupDeletionStart =
         withContext(Dispatchers.IO) {
-            mutationMutex.withLock {
+            mediaMutationCoordinator.withMutationLock {
                 val rows = try {
                     rowsByIds(ids)
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: Throwable) {
-                    return@withLock CleanupDeletionStart.Failed(
+                    return@withMutationLock CleanupDeletionStart.Failed(
                         outcome = PermanentDeletionOutcome(failedCount = ids.distinct().size),
                         reason = error.message,
                     )
                 }
-                if (rows.isEmpty()) return@withLock CleanupDeletionStart.NothingToDelete
+                if (rows.isEmpty()) return@withMutationLock CleanupDeletionStart.NothingToDelete
 
                 val rowIds = rows.map { it.id }
                 try {
@@ -108,7 +104,7 @@ class ScreenshotDeleter @Inject constructor(
                     compensateConfirmationStaging(rowIds)
                     throw error
                 } catch (error: Throwable) {
-                    return@withLock CleanupDeletionStart.Failed(
+                    return@withMutationLock CleanupDeletionStart.Failed(
                         outcome = PermanentDeletionOutcome(failedCount = rows.size),
                         reason = error.message,
                     )
@@ -166,26 +162,26 @@ class ScreenshotDeleter @Inject constructor(
      */
     suspend fun stagePermanentDeletion(ids: List<Long>): PermanentDeletionPreparation =
         withContext(Dispatchers.IO) {
-            mutationMutex.withLock {
+            mediaMutationCoordinator.withMutationLock {
                 val rows = try {
                     rowsByIds(ids)
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: Throwable) {
-                    return@withLock PermanentDeletionPreparation.Unavailable(
+                    return@withMutationLock PermanentDeletionPreparation.Unavailable(
                         rowIds = ids.distinct(),
                         reason = error.message,
                     )
                 }
                 if (rows.isEmpty()) {
-                    return@withLock PermanentDeletionPreparation.NothingToDelete
+                    return@withMutationLock PermanentDeletionPreparation.NothingToDelete
                 }
 
                 val interruptedIds = rows.filter {
                     it.deletedAt == CONFIRMATION_STAGED_AT
                 }.map { it.id }
                 if (interruptedIds.isNotEmpty()) {
-                    return@withLock PermanentDeletionPreparation.Unavailable(
+                    return@withMutationLock PermanentDeletionPreparation.Unavailable(
                         rowIds = interruptedIds,
                         reconciliationPending = true,
                     )
@@ -201,7 +197,7 @@ class ScreenshotDeleter @Inject constructor(
                     compensateConfirmationStaging(rowIds)
                     throw error
                 } catch (error: Throwable) {
-                    return@withLock PermanentDeletionPreparation.Unavailable(
+                    return@withMutationLock PermanentDeletionPreparation.Unavailable(
                         rowIds = rowIds,
                         reason = error.message,
                     )
@@ -239,7 +235,7 @@ class ScreenshotDeleter @Inject constructor(
     /** Describes whether a permanent operation needs Android's confirmation. */
     suspend fun preparePermanentDeletion(ids: List<Long>): PermanentDeletionPreparation =
         withContext(Dispatchers.IO) {
-            mutationMutex.withLock {
+            mediaMutationCoordinator.withMutationLock {
                 try {
                     preparePermanentDeletion(rowsByIds(ids))
                 } catch (error: CancellationException) {
@@ -315,19 +311,19 @@ class ScreenshotDeleter @Inject constructor(
      */
     suspend fun finalizeDeletion(ids: List<Long>): PermanentDeletionOutcome =
         withContext(Dispatchers.IO) {
-            mutationMutex.withLock {
+            mediaMutationCoordinator.withMutationLock {
                 val rows = try {
                     rowsByIds(ids)
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: Throwable) {
-                    return@withLock PermanentDeletionOutcome(
+                    return@withMutationLock PermanentDeletionOutcome(
                         failedCount = ids.distinct().size,
                         hiddenForRetryCount = ids.distinct().size,
                         infrastructureFailure = error.message ?: error::class.simpleName,
                     )
                 }
-                if (rows.isEmpty()) return@withLock PermanentDeletionOutcome()
+                if (rows.isEmpty()) return@withMutationLock PermanentDeletionOutcome()
                 finalizeRows(rows, restoreKnownSafeFailures = true)
             }
         }
@@ -342,14 +338,14 @@ class ScreenshotDeleter @Inject constructor(
      */
     suspend fun purgeExpired(threshold: Long): PermanentDeletionOutcome =
         withContext(Dispatchers.IO) {
-            mutationMutex.withLock {
+            mediaMutationCoordinator.withMutationLock {
                 val restoration = restoreAbandonedConfirmationRows()
                 val expired = try {
                     dao.deletedBefore(threshold)
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: Throwable) {
-                    return@withLock restoration + PermanentDeletionOutcome(
+                    return@withMutationLock restoration + PermanentDeletionOutcome(
                         infrastructureFailure = error.message ?: error::class.simpleName,
                     )
                 }
