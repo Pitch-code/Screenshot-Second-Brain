@@ -10,6 +10,7 @@ import com.shelfie.core.database.IndexRecoveryBarrier
 import com.shelfie.core.database.ShelfieDatabase
 import com.shelfie.core.database.dao.ScreenshotDao
 import com.shelfie.core.database.entity.ScreenshotEntity
+import com.shelfie.core.datastore.RuleUpdateResult
 import com.shelfie.core.datastore.UserRuleStore
 import com.shelfie.core.model.CategorySource
 import com.shelfie.core.model.ImageLabelEvidence
@@ -186,12 +187,14 @@ class ScreenshotIndexerOwnershipTest {
                 enabled = stored.enabled,
             ),
         )
+        val snapshotGeneration = ruleMutationCoordinator.generation()
         val entity = insertFixture()
         val recognizer = PausingRecognizer(text = "Zerodha")
         val indexing = async {
             indexer(recognizer).index(
                 entity = entity,
                 rules = staleSnapshot,
+                ruleGeneration = snapshotGeneration,
             )
         }
 
@@ -202,6 +205,7 @@ class ScreenshotIndexerOwnershipTest {
         ruleMutationCoordinator.withRuleLock {
             dao.clearRuleAndRequeue(stored.id)
             ruleStore.remove(stored.id)
+            ruleMutationCoordinator.markRulesChanged()
         }
         recognizer.resume()
 
@@ -210,6 +214,51 @@ class ScreenshotIndexerOwnershipTest {
         assertThat(saved.category).isEqualTo(ScreenshotCategory.NOT_SORTED)
         assertThat(saved.categorySource).isEqualTo(CategorySource.UNSORTED)
         assertThat(saved.matchedRuleId).isNull()
+    }
+
+    @Test
+    fun `stale nonmatch is revalidated when edit makes it match`() = runTest {
+        val stored = checkNotNull(
+            ruleStore.add("alpha rule", ScreenshotCategory.DOCUMENTS),
+        )
+        val staleSnapshot = listOf(
+            UserRule(
+                id = stored.id,
+                keyword = stored.keyword,
+                category = stored.category,
+                enabled = stored.enabled,
+            ),
+        )
+        val snapshotGeneration = ruleMutationCoordinator.generation()
+        val entity = insertFixture()
+        val recognizer = PausingRecognizer(text = "beta rule")
+        val indexing = async {
+            indexer(recognizer).index(
+                entity = entity,
+                rules = staleSnapshot,
+                ruleGeneration = snapshotGeneration,
+            )
+        }
+
+        // The old snapshot produces UNSORTED. Change the rule while OCR is paused;
+        // the final non-manual commit must notice generation and classify again.
+        recognizer.awaitStarted()
+        ruleMutationCoordinator.withRuleLock {
+            val updated = ruleStore.update(
+                ruleId = stored.id,
+                keyword = "beta rule",
+                category = ScreenshotCategory.PAYMENTS,
+            ) as RuleUpdateResult.Updated
+            ruleMutationCoordinator.markRulesChanged()
+            ruleStore.clearPendingMutation(checkNotNull(updated.pendingMutation))
+        }
+        recognizer.resume()
+
+        assertThat(indexing.await()).isEqualTo(IndexOutcome.Indexed)
+        val saved = dao.byIds(listOf(entity.id)).single()
+        assertThat(saved.category).isEqualTo(ScreenshotCategory.PAYMENTS)
+        assertThat(saved.categorySource).isEqualTo(CategorySource.USER_RULE)
+        assertThat(saved.matchedRuleId).isEqualTo(stored.id)
     }
 
     @Test

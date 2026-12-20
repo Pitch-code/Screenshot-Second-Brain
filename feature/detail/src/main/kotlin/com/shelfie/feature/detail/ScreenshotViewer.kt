@@ -114,6 +114,7 @@ fun ScreenshotViewer(
     LaunchedEffect(screenshotId) { viewModel.load(screenshotId) }
 
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val rulePreview by viewModel.rulePreview.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val launcher = remember(context) { ScreenshotActionLauncher(context) }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -334,17 +335,15 @@ fun ScreenshotViewer(
                 current = screenshot.category,
                 currentFolderId = screenshot.folderId,
                 folders = state.folders,
-                // Offered because the moment someone notices a wrong category is the
-                // only moment they are motivated to fix it for good.
-                ruleKeyword = screenshot.primaryValue?.takeIf { it.length in 3..30 },
+                // A safe OCR-derived value may prefill the field. Invalid values
+                // (amounts, OTPs, and references) become an empty editable field,
+                // and screenshots without text get the same manual entry path.
+                suggestedRuleKeyword = screenshot.primaryValue,
+                rulePreview = rulePreview,
+                onRuleKeywordChanged = viewModel::onRuleKeywordChanged,
                 onDismiss = { showMove = false },
-                onPick = { category, alsoCreateRule ->
-                    val keyword = screenshot.primaryValue
-                    if (alsoCreateRule && keyword != null) {
-                        viewModel.onCreateRule(keyword, category)
-                    } else {
-                        viewModel.onCategoryChanged(category)
-                    }
+                onPick = { category, optionalKeyword ->
+                    viewModel.onCategoryChanged(category, optionalKeyword)
                     showMove = false
                 },
                 onPickFolder = { folder ->

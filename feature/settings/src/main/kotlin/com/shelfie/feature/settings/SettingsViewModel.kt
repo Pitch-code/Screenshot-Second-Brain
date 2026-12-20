@@ -7,23 +7,33 @@ import com.shelfie.core.billing.BillingState
 import com.shelfie.core.billing.PurchaseResult
 import com.shelfie.core.billing.ShelfieBilling
 import com.shelfie.core.classify.UserRule
+import com.shelfie.core.classify.UserRuleKeyword
+import com.shelfie.core.classify.UserRuleKeywordValidation
 import com.shelfie.core.database.dao.IndexStateCount
 import com.shelfie.core.datastore.ShelfiePreferences
 import com.shelfie.core.media.IndexScheduler
 import com.shelfie.core.media.IndexingQuota
 import com.shelfie.core.media.QuotaState
+import com.shelfie.core.media.RuleEditResult
+import com.shelfie.core.media.RuleMatchPreview
 import com.shelfie.core.media.ScreenshotDeleter
 import com.shelfie.core.media.ScreenshotRepository
 import com.shelfie.core.model.MediaFolder
 import com.shelfie.core.model.MediaAccess
+import com.shelfie.core.model.ScreenshotCategory
 import com.shelfie.core.model.ThemeMode
 import dagger.hilt.android.lifecycle.HiltViewModel
 import com.shelfie.core.designsystem.component.UiMessage
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -44,6 +54,39 @@ class SettingsViewModel @Inject constructor(
     /** Play's own error text, which arrives already localised. */
     private val failureText = MutableStateFlow<String?>(null)
 
+    private val rulePreviewKeyword = MutableStateFlow("")
+    private val ruleMutation = MutableStateFlow<RuleMutationUiState>(RuleMutationUiState.Idle)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val rulePreview: StateFlow<SettingsRulePreviewState> = rulePreviewKeyword
+        .flatMapLatest { rawKeyword ->
+            val validation = UserRuleKeyword.validate(rawKeyword)
+            if (!validation.isValid) {
+                flowOf<SettingsRulePreviewState>(SettingsRulePreviewState.Invalid(validation))
+            } else {
+                flow<SettingsRulePreviewState> {
+                    emit(SettingsRulePreviewState.Loading(validation.normalized))
+                    delay(RULE_PREVIEW_DEBOUNCE_MILLIS)
+                    val preview = try {
+                        repository.previewRuleMatches(validation.normalized)
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    emit(
+                        preview?.let { SettingsRulePreviewState.Ready(it) }
+                            ?: SettingsRulePreviewState.Unavailable(validation.normalized),
+                    )
+                }
+            }
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = SettingsRulePreviewState.Invalid(UserRuleKeyword.validate("")),
+        )
+
     val state: StateFlow<SettingsUiState> = combine(
         repository.observeRules(),
         quota.state,
@@ -53,7 +96,9 @@ class SettingsViewModel @Inject constructor(
             preferences.themeMode,
             preferences.appLockEnabled,
         ) { dyn, mode, lock -> Appearance(dyn, mode, lock) },
-        combine(message, failureText) { m, f -> m to f },
+        combine(message, failureText, ruleMutation) { m, f, mutation ->
+            SettingsFeedback(m, f, mutation)
+        },
         combine(
             repository.observeStateCounts(),
             repository.observeLastError(),
@@ -63,8 +108,8 @@ class SettingsViewModel @Inject constructor(
         val rules = values[0] as List<UserRule>
         val quotaState = values[1] as QuotaState
         val billingState = values[2] as BillingState
-            val appearance = values[3] as Appearance
-        val (msg, failure) = values[4] as Pair<UiMessage?, String?>
+        val appearance = values[3] as Appearance
+        val feedback = values[4] as SettingsFeedback
         val (counts, lastError) = values[5] as Pair<List<IndexStateCount>, String?>
 
         SettingsUiState(
@@ -75,8 +120,9 @@ class SettingsViewModel @Inject constructor(
             themeMode = appearance.themeMode,
             appLockEnabled = appearance.appLock,
             access = repository.currentAccess(),
-            message = msg,
-            failureText = failure,
+            message = feedback.message,
+            failureText = feedback.failureText,
+            ruleMutation = feedback.ruleMutation,
             stateCounts = counts,
             lastError = lastError,
         )
@@ -171,8 +217,101 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch { preferences.setDynamicColor(enabled) }
     }
 
+    fun onRulePreviewKeywordChanged(keyword: String) {
+        rulePreviewKeyword.value = keyword
+    }
+
+    fun onEditRule(
+        ruleId: Long,
+        keyword: String,
+        category: ScreenshotCategory,
+    ) {
+        if (ruleMutation.value.isPending) return
+        ruleMutation.value = RuleMutationUiState.Saving(ruleId)
+
+        viewModelScope.launch {
+            try {
+                when (
+                    val result = repository.editRule(
+                        ruleId = ruleId,
+                        keyword = keyword,
+                        category = category,
+                        applyToBacklog = true,
+                    )
+                ) {
+                    is RuleEditResult.Updated -> {
+                        val scheduled = result.requeuedCount == 0 || scheduleIndexing()
+                        message.value = when {
+                            !scheduled ->
+                                UiMessage.Text(R.string.settings_index_schedule_failed)
+                            result.backlogUpdatedCount > 0 -> UiMessage.Plural(
+                                R.plurals.settings_rule_updated_matches,
+                                result.backlogUpdatedCount,
+                                listOf(result.backlogUpdatedCount),
+                            )
+                            else -> UiMessage.Text(R.string.settings_rule_updated)
+                        }
+                        ruleMutation.value = RuleMutationUiState.EditSucceeded(ruleId)
+                    }
+
+                    is RuleEditResult.InvalidKeyword -> {
+                        message.value = UiMessage.Text(R.string.settings_rule_invalid)
+                        ruleMutation.value = RuleMutationUiState.EditFailed(ruleId)
+                    }
+
+                    is RuleEditResult.DuplicateKeyword -> {
+                        message.value = UiMessage.Text(R.string.settings_rule_duplicate)
+                        ruleMutation.value = RuleMutationUiState.EditFailed(ruleId)
+                    }
+
+                    RuleEditResult.NotFound -> {
+                        message.value = UiMessage.Text(R.string.settings_rule_missing)
+                        ruleMutation.value = RuleMutationUiState.EditFailed(ruleId)
+                    }
+                }
+            } catch (error: CancellationException) {
+                ruleMutation.value = RuleMutationUiState.Idle
+                throw error
+            } catch (_: Throwable) {
+                message.value = UiMessage.Text(R.string.settings_rule_save_failed)
+                ruleMutation.value = RuleMutationUiState.EditFailed(ruleId)
+            }
+        }
+    }
+
     fun onDeleteRule(id: Long) {
-        viewModelScope.launch { repository.removeRule(id) }
+        if (ruleMutation.value.isPending) return
+        ruleMutation.value = RuleMutationUiState.Deleting(id)
+
+        viewModelScope.launch {
+            try {
+                val requeued = repository.removeRule(id)
+                val scheduled = requeued == 0 || scheduleIndexing()
+                message.value = when {
+                    !scheduled -> UiMessage.Text(R.string.settings_index_schedule_failed)
+                    requeued > 0 -> UiMessage.Plural(
+                        R.plurals.settings_rule_deleted_requeued,
+                        requeued,
+                        listOf(requeued),
+                    )
+                    else -> UiMessage.Text(R.string.settings_rule_deleted)
+                }
+                ruleMutation.value = RuleMutationUiState.DeleteSucceeded(id)
+            } catch (error: CancellationException) {
+                ruleMutation.value = RuleMutationUiState.Idle
+                throw error
+            } catch (_: Throwable) {
+                message.value = UiMessage.Text(R.string.settings_rule_delete_failed)
+                ruleMutation.value = RuleMutationUiState.DeleteFailed(id)
+            }
+        }
+    }
+
+    /** Clears a terminal result after its dialog has reacted to it. */
+    fun onRuleMutationResultHandled() {
+        if (!ruleMutation.value.isPending) {
+            ruleMutation.value = RuleMutationUiState.Idle
+        }
     }
 
     /**
@@ -247,11 +386,9 @@ class SettingsViewModel @Inject constructor(
         initialValue = FolderPickerState(),
     )
 
-    // onAddRule lived here and had no callers, along with the settings_rule_saved
-    // string it showed. Rules are created where a wrong category is noticed — the
-    // "also sort future screenshots like this" checkbox in the viewer's Move dialog —
-    // which is the only moment anyone is motivated to write one. This screen lists and
-    // deletes them, and its empty state says exactly that.
+    // Rules are created where a wrong category is noticed, through the explicit
+    // recognised-text section in the viewer's Move dialog. Settings manages the
+    // persisted list and previews edits against the same safe matcher.
 
     /** Plain-text export of the index, written by the caller to a chosen file. */
     suspend fun buildExport(): String = repository.exportIndex()
@@ -281,10 +418,48 @@ class SettingsViewModel @Inject constructor(
     }
 }
 
+sealed interface SettingsRulePreviewState {
+    val keyword: String
+
+    data class Invalid(
+        val validation: UserRuleKeywordValidation,
+    ) : SettingsRulePreviewState {
+        override val keyword: String = validation.normalized
+    }
+
+    data class Loading(override val keyword: String) : SettingsRulePreviewState
+    data class Ready(val preview: RuleMatchPreview) : SettingsRulePreviewState {
+        override val keyword: String = preview.keyword
+    }
+
+    data class Unavailable(override val keyword: String) : SettingsRulePreviewState
+}
+
+private const val RULE_PREVIEW_DEBOUNCE_MILLIS = 350L
+
 data class FolderPickerState(
     val available: List<MediaFolder> = emptyList(),
     val chosen: Set<String> = emptySet(),
 )
+
+sealed interface RuleMutationUiState {
+    val isPending: Boolean
+        get() = this is Saving || this is Deleting
+
+    data object Idle : RuleMutationUiState
+    data class Saving(val ruleId: Long) : RuleMutationUiState
+    data class EditSucceeded(val ruleId: Long) : RuleMutationUiState
+    data class EditFailed(val ruleId: Long) : RuleMutationUiState
+    data class Deleting(val ruleId: Long) : RuleMutationUiState
+    data class DeleteSucceeded(val ruleId: Long) : RuleMutationUiState
+    data class DeleteFailed(val ruleId: Long) : RuleMutationUiState
+}
+
+internal fun RuleMutationUiState.closesEditDialog(ruleId: Long?): Boolean =
+    this is RuleMutationUiState.EditSucceeded && this.ruleId == ruleId
+
+internal fun RuleMutationUiState.closesDeleteDialog(ruleId: Long?): Boolean =
+    this is RuleMutationUiState.DeleteSucceeded && this.ruleId == ruleId
 
 data class SettingsUiState(
     val rules: List<UserRule> = emptyList(),
@@ -299,6 +474,7 @@ data class SettingsUiState(
     val access: MediaAccess = MediaAccess.DENIED,
     val message: UiMessage? = null,
     val failureText: String? = null,
+    val ruleMutation: RuleMutationUiState = RuleMutationUiState.Idle,
     val stateCounts: List<IndexStateCount> = emptyList(),
     val lastError: String? = null,
 )
@@ -311,6 +487,12 @@ data class SettingsUiState(
  * was already at that limit. A named type rather than a Triple so the destructuring at
  * the call site cannot silently swap two booleans.
  */
+private data class SettingsFeedback(
+    val message: UiMessage?,
+    val failureText: String?,
+    val ruleMutation: RuleMutationUiState,
+)
+
 private data class Appearance(
     val dynamicColor: Boolean,
     val themeMode: ThemeMode,

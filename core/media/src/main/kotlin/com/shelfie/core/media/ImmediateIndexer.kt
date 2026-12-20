@@ -52,6 +52,22 @@ class ImmediateIndexer @Inject constructor(
         var refreshWorkMayRemain = false
 
         warmUpMutex.withLock {
+            try {
+                // Rules commit in DataStore before their Room owners are repaired.
+                // Finish any process-death hand-off before stored-text refresh or OCR.
+                repository.recoverPendingRuleMutation()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                refreshWorkMayRemain = true
+                runCatching {
+                    repository.recordGlobalError(
+                        "Rule mutation recovery failed: ${error.message}",
+                    )
+                }
+                return@withLock
+            }
+
             val refresh = try {
                 withContext(Dispatchers.Default) {
                     classificationRefresher.refreshBatch(

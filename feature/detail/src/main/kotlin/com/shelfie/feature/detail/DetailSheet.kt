@@ -4,6 +4,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import com.shelfie.core.model.ScreenshotCategory
@@ -27,6 +28,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -40,7 +42,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import com.shelfie.feature.detail.R
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -52,6 +56,7 @@ import com.shelfie.core.designsystem.category.labelRes
 import com.shelfie.core.model.Folder
 import com.shelfie.core.designsystem.component.DetailActionChip
 import com.shelfie.core.designsystem.component.EntityChip
+import com.shelfie.core.classify.UserRuleKeyword
 import com.shelfie.core.model.ScreenshotAction
 
 /**
@@ -273,13 +278,29 @@ internal fun CategoryPickerDialog(
     current: ScreenshotCategory,
     currentFolderId: Long?,
     folders: List<Folder>,
-    ruleKeyword: String?,
+    suggestedRuleKeyword: String?,
+    rulePreview: RulePreviewUiState,
+    onRuleKeywordChanged: (String) -> Unit,
     onDismiss: () -> Unit,
-    onPick: (ScreenshotCategory, Boolean) -> Unit,
+    onPick: (ScreenshotCategory, String?) -> Unit,
     onPickFolder: (Folder) -> Unit,
     onCreateFolder: () -> Unit,
 ) {
+    val initialKeyword = remember(suggestedRuleKeyword) {
+        UserRuleKeyword.normalizeIfValid(suggestedRuleKeyword.orEmpty()).orEmpty()
+    }
     var createRule by remember { mutableStateOf(false) }
+    var keyword by remember(initialKeyword) { mutableStateOf(initialKeyword) }
+    val validation = remember(keyword) { UserRuleKeyword.validate(keyword) }
+    val readyPreview = (rulePreview as? RulePreviewUiState.Ready)
+        ?.preview
+        ?.takeIf { UserRuleKeyword.areEquivalent(it.keyword, validation.normalized) }
+    val equivalentRuleCount = readyPreview?.existingRules?.size ?: 0
+    val hasExistingRule = equivalentRuleCount > 0
+
+    LaunchedEffect(createRule, keyword) {
+        onRuleKeywordChanged(if (createRule) keyword else "")
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -345,12 +366,128 @@ internal fun CategoryPickerDialog(
                 }
 
                 HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                Text(
+                    text = stringResource(R.string.detail_rule_section),
+                    style = MaterialTheme.typography.labelLarge,
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .toggleable(
+                            value = createRule,
+                            role = Role.Checkbox,
+                            onValueChange = { createRule = it },
+                        )
+                        .padding(vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Checkbox(
+                        checked = createRule,
+                        onCheckedChange = null,
+                    )
+                    Text(
+                        text = stringResource(R.string.detail_rule_opt_in),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+                OutlinedTextField(
+                    value = keyword,
+                    onValueChange = { keyword = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text(stringResource(R.string.detail_rule_keyword_label)) },
+                    singleLine = true,
+                    isError = createRule && !validation.isValid,
+                )
+                Text(
+                    text = stringResource(R.string.detail_rule_text_only_explanation),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
+                if (createRule) {
+                    when {
+                        !validation.isValid -> Text(
+                            text = stringResource(R.string.detail_rule_invalid),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+
+                        hasExistingRule -> Text(
+                            text = if (equivalentRuleCount == 1) {
+                                stringResource(R.string.detail_rule_already_exists)
+                            } else {
+                                pluralStringResource(
+                                    R.plurals.detail_rule_collision_exists,
+                                    equivalentRuleCount,
+                                    equivalentRuleCount,
+                                )
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+
+                        !UserRuleKeyword.areEquivalent(
+                            rulePreview.keyword,
+                            validation.normalized,
+                        ) || rulePreview is RulePreviewUiState.Loading -> Text(
+                            text = stringResource(R.string.detail_rule_preview_loading),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+
+                        rulePreview is RulePreviewUiState.Ready -> {
+                            val preview = rulePreview.preview
+                            Text(
+                                text = when {
+                                    preview.isLimited -> pluralStringResource(
+                                        R.plurals.detail_rule_preview_limited,
+                                        preview.matchingCount,
+                                        preview.matchingCount,
+                                        preview.scannedCount,
+                                    )
+                                    preview.matchingCount == 0 ->
+                                        stringResource(R.string.detail_rule_preview_none)
+                                    else -> pluralStringResource(
+                                        R.plurals.detail_rule_preview,
+                                        preview.matchingCount,
+                                        preview.matchingCount,
+                                    )
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            if (preview.isBroad) {
+                                Text(
+                                    text = stringResource(R.string.detail_rule_broad_warning),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            }
+                        }
+
+                        rulePreview is RulePreviewUiState.Unavailable -> Text(
+                            text = stringResource(R.string.detail_rule_preview_unavailable),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+
+                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
 
                 ScreenshotCategory.entries.forEach { category ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { onPick(category, createRule) }
+                            .clickable {
+                                onPick(
+                                    category,
+                                    validation.normalized.takeIf {
+                                        createRule && validation.isValid && !hasExistingRule
+                                    },
+                                )
+                            }
                             .padding(vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -380,23 +517,6 @@ internal fun CategoryPickerDialog(
                     }
                 }
 
-                if (ruleKeyword != null) {
-                    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { createRule = !createRule }
-                            .padding(vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Checkbox(checked = createRule, onCheckedChange = { createRule = it })
-                        Text(
-                            text = stringResource(R.string.detail_rule_hint, ruleKeyword),
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                    }
-                }
             }
         },
         confirmButton = {

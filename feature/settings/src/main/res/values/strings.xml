@@ -36,6 +36,57 @@
     </plurals>
     <string name="settings_folders_none_chosen">Screenshots only</string>
     <string name="settings_folders_save">Save</string>
+
+    <!-- User-created OCR-text sorting rules. -->
+    <string name="settings_section_rules">Sorting rules</string>
+    <string name="settings_rules_empty_title">No sorting rules yet</string>
+    <string name="settings_rules_empty_detail">Create one when correcting a screenshot from its Move menu.</string>
+    <string name="settings_rule_keyword">“%1$s”</string>
+    <string name="settings_rule_target">Sort into %1$s</string>
+    <string name="settings_rule_legacy_invalid">This older rule is paused. Edit or delete it.</string>
+    <string name="settings_rule_edit">Edit</string>
+    <string name="settings_rule_delete">Delete</string>
+    <string name="settings_rule_edit_accessibility">Edit sorting rule “%1$s”</string>
+    <string name="settings_rule_delete_accessibility">Delete sorting rule “%1$s”</string>
+    <string name="settings_rule_delete_title">Delete “%1$s”?</string>
+    <string name="settings_rule_delete_explanation">Screenshots sorted by “%1$s” will be reviewed and sorted again. Manual choices and folders stay protected.</string>
+    <string name="settings_rule_delete_confirm">Delete rule</string>
+    <string name="settings_rule_edit_title">Edit sorting rule</string>
+    <string name="settings_rule_keyword_label">Recognised text to match</string>
+    <string name="settings_rule_text_only_explanation">Rules match whole words in recognised text. They do not match visual content or the source app.</string>
+    <string name="settings_rule_invalid_detail">Use 3–40 characters with at least two letters. Amounts, codes, and reference numbers cannot be rules.</string>
+    <string name="settings_rule_duplicate">Another rule already uses this text.</string>
+    <string name="settings_rule_preview_loading">Checking existing unfiled screenshots…</string>
+    <string name="settings_rule_preview_none">No existing unfiled screenshots would move now.</string>
+    <plurals name="settings_rule_preview">
+        <item quantity="one">%d existing unfiled screenshot would move now.</item>
+        <item quantity="other">%d existing unfiled screenshots would move now.</item>
+    </plurals>
+    <plurals name="settings_rule_preview_limited">
+        <item quantity="one">%1$d match in the newest %2$d unfiled screenshots checked.</item>
+        <item quantity="other">%1$d matches in the newest %2$d unfiled screenshots checked.</item>
+    </plurals>
+    <string name="settings_rule_preview_unavailable">The match preview is unavailable. You can still save this rule.</string>
+    <string name="settings_rule_broad_warning">This rule is broad and may sort many unrelated screenshots. Review it before saving.</string>
+    <string name="settings_rule_category_label">Target category</string>
+    <string name="settings_rule_save">Save</string>
+    <string name="settings_rule_saving">Saving…</string>
+    <string name="settings_rule_cancel">Cancel</string>
+    <string name="settings_rule_updated">Sorting rule updated.</string>
+    <plurals name="settings_rule_updated_matches">
+        <item quantity="one">Rule updated. %d existing screenshot moved.</item>
+        <item quantity="other">Rule updated. %d existing screenshots moved.</item>
+    </plurals>
+    <string name="settings_rule_invalid">That text cannot be used for a sorting rule.</string>
+    <string name="settings_rule_missing">That sorting rule no longer exists.</string>
+    <string name="settings_rule_save_failed">The sorting rule could not be saved. Your changes are still open; try again.</string>
+    <string name="settings_rule_deleted">Sorting rule deleted.</string>
+    <string name="settings_rule_delete_failed">The sorting rule could not be deleted. Nothing was dismissed; try again.</string>
+    <plurals name="settings_rule_deleted_requeued">
+        <item quantity="one">Rule deleted. %d screenshot queued to be sorted again.</item>
+        <item quantity="other">Rule deleted. %d screenshots queued to be sorted again.</item>
+    </plurals>
+
     <string name="settings_section_data">Your data</string>
 
     <!-- Rating. Wording avoids begging and avoids implying a rating is required
@@ -85,7 +136,7 @@
         <item quantity="other">Unlocked. Re-indexing %d older screenshots.</item>
     </plurals>
     <string name="settings_purchase_pending">Payment pending. The unlock applies once it clears.</string>
-    <string name="settings_index_schedule_failed">Unlocked, but reading could not start. Reopen Shelfie or tap Refresh.</string>
+    <string name="settings_index_schedule_failed">The change was saved, but reading could not start. Reopen Shelfie or tap Refresh.</string>
 
     <!-- Access -->
     <string name="settings_access_full">All screenshots</string>

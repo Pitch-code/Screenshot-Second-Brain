@@ -9,6 +9,7 @@ android {
 
 dependencies {
     api(projects.core.model)
+    api(projects.core.classify)
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.datastore.preferences)
 }

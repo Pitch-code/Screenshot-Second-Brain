@@ -28,9 +28,11 @@ class ScreenshotClassifier(
 
         val entities = extractor.extract(text)
 
-        // User rules take precedence in declaration order. Their confidence is an
-        // ownership marker, not a model probability or weighted evidence score.
-        rules.firstOrNull { it.matches(text) }?.let { rule ->
+        // User rules take precedence in declaration order. Fold OCR text once so
+        // every rule sees the same canonical identity without repeating Unicode
+        // normalisation for each rule in a large list.
+        val textEquivalenceKey = UserRuleKeyword.equivalenceKey(text)
+        rules.firstOrNull { it.matchesEquivalenceKey(textEquivalenceKey) }?.let { rule ->
             return Classification(
                 category = rule.category,
                 confidence = 1.0,

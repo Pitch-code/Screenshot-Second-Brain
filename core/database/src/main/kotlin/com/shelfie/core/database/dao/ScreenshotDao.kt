@@ -833,8 +833,8 @@ interface ScreenshotDao {
     /**
      * Moves rows owned by a repointed rule to its new category immediately and
      * queues them to refresh category-specific values and actions. MANUAL rows are
-     * protected by the ownership predicate, even if malformed legacy data happens
-     * to retain the same matched rule id.
+     * protected by the ownership predicate, while folder_id is deliberately retained
+     * so filing always continues to take precedence over the underlying category.
      */
     @Query(
         """
@@ -963,6 +963,30 @@ interface ScreenshotDao {
         """,
     )
     suspend fun idTextForCategory(category: ScreenshotCategory): List<IdText>
+
+    /**
+     * Bounded newest-first sample for a live rule preview.
+     *
+     * The caller requests one row beyond its display limit, which lets it report
+     * that the preview was capped without loading every OCR transcript into memory.
+     */
+    @Query(
+        """
+        SELECT s.id AS id, f.text AS text
+        FROM screenshots AS s
+        LEFT JOIN screenshot_text_fts AS f ON s.id = f.rowid
+        WHERE s.category = :category
+          AND s.category_source = 'UNSORTED'
+          AND s.is_deleted = 0
+          AND s.folder_id IS NULL
+        ORDER BY s.date_added DESC, s.id DESC
+        LIMIT :limit
+        """,
+    )
+    suspend fun idTextForCategoryPreview(
+        category: ScreenshotCategory,
+        limit: Int,
+    ): List<IdText>
 
     // --------------------------------------------------------- free-tier quota
 
