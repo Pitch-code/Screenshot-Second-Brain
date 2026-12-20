@@ -210,16 +210,18 @@ class ScreenshotIndexer @Inject constructor(
         }
 
         val visual = traceIndexStage(IndexTraceStage.VISUAL_LABEL) {
-            VisualCategories.categoryFor(imageLabelEngine.label(bitmap))
+            VisualCategories.decide(imageLabelEngine.label(bitmap))
         } ?: return this
 
         return copy(
-            category = visual,
-            confidence = 0.5,
+            category = visual.category,
+            // Product is no greater than either input and remains a conservative,
+            // bounded decision-strength signal rather than a probability claim.
+            confidence = (visual.winnerScore * visual.margin).coerceIn(0.0, 1.0),
             source = CategorySource.AUTOMATIC_VISUAL,
-            rawScore = 0.0,
-            runnerUpScore = 0.0,
-            scoreMargin = 0.0,
+            rawScore = visual.winnerScore,
+            runnerUpScore = visual.runnerUpScore,
+            scoreMargin = visual.margin,
             matchedRuleId = null,
         )
     }

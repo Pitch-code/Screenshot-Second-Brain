@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.label.ImageLabeling
 import com.google.mlkit.vision.label.defaults.ImageLabelerOptions
+import com.shelfie.core.model.ImageLabelEvidence
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -44,7 +45,7 @@ class MlKitImageLabelEngine @Inject constructor() : ImageLabelEngine {
     /** ML Kit listeners otherwise default to the main thread. */
     private val callbackExecutor = Dispatchers.Default.asExecutor()
 
-    override suspend fun label(bitmap: Bitmap): List<String> = permit.withPermit {
+    override suspend fun label(bitmap: Bitmap): List<ImageLabelEvidence> = permit.withPermit {
         withContext(NonCancellable) {
             try {
                 if (bitmap.width <= 0 || bitmap.height <= 0) return@withContext emptyList()
@@ -58,13 +59,25 @@ class MlKitImageLabelEngine @Inject constructor() : ImageLabelEngine {
         }
     }
 
-    private suspend fun labelBitmap(bitmap: Bitmap): List<String> =
+    private suspend fun labelBitmap(bitmap: Bitmap): List<ImageLabelEvidence> =
         suspendCancellableCoroutine { continuation ->
             val image = InputImage.fromBitmap(bitmap, 0)
             labeler.process(image)
                 .addOnSuccessListener(callbackExecutor) { labels ->
                     val result = try {
-                        labels.map { it.text }
+                        labels
+                            .map { label ->
+                                ImageLabelEvidence(
+                                    text = label.text,
+                                    index = label.index,
+                                    confidence = label.confidence,
+                                )
+                            }
+                            // Do not depend on the callback's undocumented order.
+                            .sortedWith(
+                                compareByDescending<ImageLabelEvidence> { it.confidence }
+                                    .thenBy { it.index },
+                            )
                     } catch (_: Throwable) {
                         // Visual labels are optional, but the coroutine bridge must
                         // always complete so the shared bitmap lease is released.
