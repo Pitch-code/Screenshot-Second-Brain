@@ -17,6 +17,11 @@
     <string name="detail_rule_keyword_label">Recognised text to match</string>
     <string name="detail_rule_text_only_explanation">Rules match whole words in recognised text. They do not match visual content or the source app.</string>
     <string name="detail_rule_invalid">Use 3–40 characters with at least two letters. Amounts, codes, and reference numbers cannot create a rule. You can still move this screenshot once.</string>
+    <string name="detail_rule_already_exists">This text already has a sorting rule. Move this screenshot once, or change the rule in Settings.</string>
+    <plurals name="detail_rule_collision_exists">
+        <item quantity="one">This text belongs to %1$d older sorting rule. Move this screenshot once, then repair it in Settings.</item>
+        <item quantity="other">This text belongs to %1$d older sorting rules. Move this screenshot once, then repair them in Settings.</item>
+    </plurals>
     <string name="detail_rule_preview_loading">Checking existing unfiled screenshots…</string>
     <string name="detail_rule_preview_none">No existing unfiled screenshots would move now.</string>
     <plurals name="detail_rule_preview">
@@ -28,6 +33,7 @@
         <item quantity="other">%1$d matches in the newest %2$d unfiled screenshots checked.</item>
     </plurals>
     <string name="detail_rule_preview_unavailable">The match preview is unavailable. You can still move this screenshot.</string>
+    <string name="detail_rule_broad_warning">This rule is broad and may sort many unrelated screenshots. Review the text before saving.</string>
     <string name="detail_cancel">Cancel</string>
 
     <string name="viewer_back">Back</string>

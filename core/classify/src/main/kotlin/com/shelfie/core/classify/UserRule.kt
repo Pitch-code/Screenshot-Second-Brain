@@ -1,6 +1,8 @@
 package com.shelfie.core.classify
 
 import com.shelfie.core.model.ScreenshotCategory
+import java.text.Normalizer
+import java.util.Locale
 
 /** Why a sorting-rule keyword is unsafe to persist or apply. */
 enum class UserRuleKeywordError {
@@ -24,6 +26,11 @@ data class UserRuleKeywordValidation(
 /**
  * One pure policy for every place that accepts or applies a user rule.
  *
+ * Display text is compatibility-normalised with NFKC, then whitespace is collapsed.
+ * Identity and matching use [equivalenceKey], which applies the same normalisation and
+ * a locale-independent upper-then-lower fold. The two-step fold handles practical
+ * multi-character mappings such as German ß/SS that simple ignore-case regexes miss.
+ *
  * Rules are deliberately conservative. OCR often promotes an amount, OTP, PNR, or
  * transaction reference to the screenshot's primary value; treating one of those as
  * a standing rule would either never help again or match unrelated screenshots. The
@@ -36,42 +43,61 @@ object UserRuleKeyword {
 
     private val whitespace = Regex("""[\s\p{Z}]+""")
 
-    private const val CURRENCY =
-        """(?:₹|₨|\$|€|£|¥|₩|₽|฿|Rs\.?|INR|USD|EUR|GBP|JPY|AUD|CAD|CNY)"""
+    private const val ISO_CURRENCY =
+        """(?:AED|AUD|BDT|BHD|BRL|CAD|CHF|CNY|DKK|EGP|EUR|GBP|HKD|IDR|ILS|INR|JPY|KES|KRW|KWD|LKR|MXN|MYR|NGN|NOK|NPR|NZD|OMR|PHP|PKR|PLN|QAR|RUB|SAR|SEK|SGD|THB|TRY|USD|VND|ZAR)"""
+    private const val CURRENCY = """(?:\p{Sc}|Rs\.?|$ISO_CURRENCY)"""
+    private const val NUMBER =
+        """[+-]?(?:\p{N}{1,3}(?:[,\s.]\p{N}{2,3})+|\p{N}+)(?:[.,]\p{N}{1,2})?"""
 
     private val currencyOnly = Regex("""^$CURRENCY$""", RegexOption.IGNORE_CASE)
     private val currencyAmount = Regex(
-        """^(?:$CURRENCY\s*)?[+-]?(?:\p{N}{1,3}(?:[,\s]\p{N}{2,3})+|\p{N}+)(?:[.,]\p{N}{1,2})?\s*(?:$CURRENCY)?$""",
+        """^(?:$CURRENCY\s*)?$NUMBER\s*(?:$CURRENCY)?$""",
         RegexOption.IGNORE_CASE,
     )
 
     /** A compact letter-and-digit token such as a PNR, UTR, OTP, or order id. */
     private val compactReference = Regex("""^[\p{L}\p{N}][\p{L}\p{N}._:/#-]*$""")
 
-    /** Explicitly labelled values remain references even when the label adds spaces. */
+    /** Explicitly labelled values remain references even when their value is grouped. */
     private val labelledReference = Regex(
-        """^(?:otp|pnr|utr|upi\s*(?:ref(?:erence)?|id)?|txn\s*(?:id|no)?|transaction\s*(?:id|no)?|ref(?:erence)?\s*(?:id|no)?|order\s*(?:id|no))\s*[:#-]?\s*[\p{L}\p{N}._/-]{4,}$""",
+        """^(?:otp|pnr|utr|upi\s*(?:ref(?:erence)?|id)?|txn\s*(?:id|no)?|transaction\s*(?:id|no)?|ref(?:erence)?\s*(?:id|no)?|order\s*(?:id|no))\s*[:#-]?\s*[\p{L}\p{N}][\p{L}\p{N}._:/#\-\s]{3,}$""",
         RegexOption.IGNORE_CASE,
     )
 
-    /** Trims ends and collapses every run of whitespace to one ordinary space. */
-    fun normalize(raw: String): String = raw.trim().replace(whitespace, " ")
+    /** NFKC-normalises, trims ends, and collapses whitespace to one ordinary space. */
+    fun normalize(raw: String): String = Normalizer
+        .normalize(raw, Normalizer.Form.NFKC)
+        .trim()
+        .replace(whitespace, " ")
+
+    /**
+     * The sole semantic identity used for matching, duplicate checks, and edits.
+     *
+     * [Locale.ROOT] keeps behavior independent of the phone's language. Uppercase
+     * first expands full-fold cases such as ß to SS; lowercasing then produces a
+     * stable comparison key. A final NFKC pass canonicalises any casing output.
+     */
+    fun equivalenceKey(raw: String): String = Normalizer.normalize(
+        normalize(raw).uppercase(Locale.ROOT).lowercase(Locale.ROOT),
+        Normalizer.Form.NFKC,
+    )
+
+    fun areEquivalent(first: String, second: String): Boolean =
+        equivalenceKey(first) == equivalenceKey(second)
 
     fun validate(raw: String): UserRuleKeywordValidation {
         val normalized = normalize(raw)
-        val length = normalized.length
-        val letterCount = normalized.count(Char::isLetter)
-        val digitCount = normalized.count(Char::isDigit)
+        val counts = codePointCounts(normalized)
 
         val error = when {
-            length < MIN_LENGTH -> UserRuleKeywordError.TOO_SHORT
-            length > MAX_LENGTH -> UserRuleKeywordError.TOO_LONG
-            digitCount > 0 && letterCount == 0 -> UserRuleKeywordError.NUMERIC_ONLY
+            counts.total < MIN_LENGTH -> UserRuleKeywordError.TOO_SHORT
+            counts.total > MAX_LENGTH -> UserRuleKeywordError.TOO_LONG
+            counts.digits > 0 && counts.letters == 0 -> UserRuleKeywordError.NUMERIC_ONLY
             currencyOnly.matches(normalized) || currencyAmount.matches(normalized) ->
                 UserRuleKeywordError.CURRENCY_VALUE
-            letterCount < MIN_LETTERS -> UserRuleKeywordError.TOO_FEW_LETTERS
+            counts.letters < MIN_LETTERS -> UserRuleKeywordError.TOO_FEW_LETTERS
             labelledReference.matches(normalized) -> UserRuleKeywordError.REFERENCE_LIKE
-            digitCount >= 3 && length >= 6 && compactReference.matches(normalized) ->
+            counts.digits >= 3 && counts.total >= 6 && compactReference.matches(normalized) ->
                 UserRuleKeywordError.REFERENCE_LIKE
             else -> null
         }
@@ -82,16 +108,34 @@ object UserRuleKeyword {
     fun normalizeIfValid(raw: String): String? =
         validate(raw).takeIf(UserRuleKeywordValidation::isValid)?.normalized
 
-    /** Builds the matcher used by classification, backlog application, and previews. */
-    internal fun matcherFor(normalized: String): Regex {
-        val escaped = normalized
+    /** Builds a matcher over an already-created [equivalenceKey]. */
+    internal fun matcherFor(key: String): Regex {
+        val escaped = key
             .split(' ')
             .joinToString("""\s+""") { Regex.escape(it) }
-        return Regex(
-            """(?<![\p{L}\p{M}\p{N}])$escaped(?![\p{L}\p{M}\p{N}])""",
-            RegexOption.IGNORE_CASE,
-        )
+        return Regex("""(?<![\p{L}\p{M}\p{N}])$escaped(?![\p{L}\p{M}\p{N}])""")
     }
+
+    private fun codePointCounts(value: String): CodePointCounts {
+        var index = 0
+        var total = 0
+        var letters = 0
+        var digits = 0
+        while (index < value.length) {
+            val codePoint = value.codePointAt(index)
+            total += 1
+            if (Character.isLetter(codePoint)) letters += 1
+            if (Character.isDigit(codePoint)) digits += 1
+            index += Character.charCount(codePoint)
+        }
+        return CodePointCounts(total = total, letters = letters, digits = digits)
+    }
+
+    private data class CodePointCounts(
+        val total: Int,
+        val letters: Int,
+        val digits: Int,
+    )
 }
 
 /**
@@ -104,7 +148,7 @@ object UserRuleKeyword {
  */
 data class UserRule(
     val id: Long,
-    /** Plain text the user typed. Matched case-insensitively as a whole term. */
+    /** Plain text the user typed. Matched as a folded whole term. */
     val keyword: String,
     val category: ScreenshotCategory,
     /** A user-supplied label, which may differ from the enum's default name. */
@@ -115,21 +159,27 @@ data class UserRule(
         UserRuleKeyword.validate(keyword)
     }
 
+    val keywordEquivalenceKey: String by lazy {
+        UserRuleKeyword.equivalenceKey(keyword)
+    }
+
     private val matcher: Regex? by lazy {
         keywordValidation
             .takeIf(UserRuleKeywordValidation::isValid)
-            ?.normalized
-            ?.let(UserRuleKeyword::matcherFor)
+            ?.let { UserRuleKeyword.matcherFor(keywordEquivalenceKey) }
     }
 
     fun matches(text: String): Boolean =
-        enabled && matcher?.containsMatchIn(text) == true
+        matchesEquivalenceKey(UserRuleKeyword.equivalenceKey(text))
+
+    internal fun matchesEquivalenceKey(textKey: String): Boolean =
+        enabled && matcher?.containsMatchIn(textKey) == true
 
     /**
      * Of the given (id, text) rows, the ids whose text this rule matches.
      *
      * Pulled out of the repository so backlog sweeps and previews use exactly the
-     * same whole-term, case-insensitive matcher as future classification.
+     * same whole-term matcher as future classification.
      */
     fun selectMatchingIds(rows: List<Pair<Long, String?>>): List<Long> =
         rows.filter { matches(it.second.orEmpty()) }.map { it.first }

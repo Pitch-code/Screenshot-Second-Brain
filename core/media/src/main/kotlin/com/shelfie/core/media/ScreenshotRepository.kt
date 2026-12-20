@@ -17,6 +17,8 @@ import com.shelfie.core.database.dao.ScreenshotDao
 import com.shelfie.core.database.entity.ScreenshotEntity
 import com.shelfie.core.database.entity.newFolderEntity
 import com.shelfie.core.database.entity.toDomain
+import com.shelfie.core.datastore.PendingRuleMutation
+import com.shelfie.core.datastore.RuleMutationOperation
 import com.shelfie.core.datastore.RuleUpdateResult
 import com.shelfie.core.datastore.ShelfiePreferences
 import com.shelfie.core.datastore.StoredRule
@@ -192,12 +194,17 @@ class ScreenshotRepository @Inject constructor(
      *
      * OCR transcripts can be large, so previews inspect only the newest
      * [RULE_PREVIEW_SCAN_LIMIT] eligible rows and report when more rows were left
-     * unscanned. The Room read and pure matching both run away from the main thread.
+     * unscanned. Equivalent existing rules are returned separately: Detail must not
+     * present creation as a harmless backlog operation when Settings already owns the
+     * keyword. Existing owners are deliberately not included in [matchingCount].
      */
     suspend fun previewRuleMatches(keyword: String): RuleMatchPreview? {
         val normalized = UserRuleKeyword.normalizeIfValid(keyword) ?: return null
 
         return withContext(Dispatchers.Default) {
+            val existingRules = ruleStore.current()
+                .filter { UserRuleKeyword.areEquivalent(it.keyword, normalized) }
+                .map(::toUserRule)
             val rows = dao.idTextForCategoryPreview(
                 category = ScreenshotCategory.NOT_SORTED,
                 limit = RULE_PREVIEW_SCAN_LIMIT + 1,
@@ -216,39 +223,33 @@ class ScreenshotRepository @Inject constructor(
                 ).size,
                 scannedCount = sampled.size,
                 isLimited = isLimited,
+                existingRules = existingRules,
             )
         }
     }
 
-    /**
-     * Creates a rule without sweeping the uncategorised backlog.
-     *
-     * Repointing is still reconciled here, not only in [addRuleAndApply], so every
-     * repository entry point keeps rows already owned by the durable id in sync.
-     */
+    /** Creates a genuinely new rule without sweeping the uncategorised backlog. */
     suspend fun addRule(keyword: String, category: ScreenshotCategory): StoredRule? {
         val normalized = UserRuleKeyword.normalizeIfValid(keyword) ?: return null
 
         return ruleMutationCoordinator.withRuleLock {
+            recoverPendingRuleMutationLocked()
             addRuleLocked(normalized, category, applyToBacklog = false)?.rule
         }
     }
 
     /**
-     * Creates a rule and immediately applies it to the existing NOT_SORTED backlog.
+     * Creates a genuinely new rule and applies it to the existing NOT_SORTED backlog.
      *
-     * The DataStore edit, any existing-owner refresh, and the backlog assignment all
-     * hold [RuleMutationCoordinator]'s process-wide lock. A tentative index result
-     * cannot commit ownership from an older rule snapshot between those operations.
-     *
-     * @return how many already-indexed screenshots the new rule moved out of
-     *   NOT_SORTED. Rows refreshed because an existing rule was repointed are not
-     *   included in this count.
+     * An equivalent rule, including a legacy collision, is rejected atomically by
+     * DataStore. Detail cannot silently repoint an existing durable id; Settings edit
+     * is the only route that can change a rule's destination.
      */
     suspend fun addRuleAndApply(keyword: String, category: ScreenshotCategory): Int {
         val normalized = UserRuleKeyword.normalizeIfValid(keyword) ?: return 0
 
         return ruleMutationCoordinator.withRuleLock {
+            recoverPendingRuleMutationLocked()
             addRuleLocked(normalized, category, applyToBacklog = true)?.backlogUpdated ?: 0
         }
     }
@@ -259,20 +260,8 @@ class ScreenshotRepository @Inject constructor(
         category: ScreenshotCategory,
         applyToBacklog: Boolean,
     ): RuleAddResult? {
-        val previous = ruleStore.current()
-            .firstOrNull { it.keyword.equals(keyword, ignoreCase = true) }
         val stored = ruleStore.add(keyword, category) ?: return null
-
-        if (previous?.id == stored.id && previous.category != stored.category) {
-            // Update the underlying category immediately, then queue OCR-derived
-            // values for refresh. Room protects MANUAL ownership and leaves any
-            // folder assignment intact, so a filed screenshot stays filed.
-            dao.repointRuleAndRequeue(
-                ruleId = stored.id,
-                category = stored.category,
-                classifierVersion = ScreenshotClassifier.VERSION,
-            )
-        }
+        ruleMutationCoordinator.markRulesChanged()
 
         val backlogUpdated = if (applyToBacklog) {
             applyRuleToUnsortedBacklogLocked(toUserRule(stored))
@@ -285,10 +274,10 @@ class ScreenshotRepository @Inject constructor(
     /**
      * Edits a durable rule and reconciles its Room-owned rows under the rule lock.
      *
-     * The id and allocation cursor stay unchanged. Invalid and duplicate keywords
-     * return before Room is touched. A successful semantic change queues rows owned
-     * by this id for fresh OCR-derived values without clearing folder assignments,
-     * and can immediately apply the edited rule to the safe UNSORTED backlog.
+     * DataStore writes a durable pending marker atomically with every semantic edit.
+     * Room is then repaired idempotently and only then is the marker cleared. A
+     * case/canonical-equivalent display edit has no ownership effect and therefore
+     * does not clear values or requeue rows.
      */
     suspend fun editRule(
         ruleId: Long,
@@ -300,6 +289,7 @@ class ScreenshotRepository @Inject constructor(
         if (!validation.isValid) return RuleEditResult.InvalidKeyword(validation)
 
         return ruleMutationCoordinator.withRuleLock {
+            recoverPendingRuleMutationLocked()
             when (val updated = ruleStore.update(ruleId, validation.normalized, category)) {
                 is RuleUpdateResult.InvalidKeyword ->
                     RuleEditResult.InvalidKeyword(updated.validation)
@@ -310,17 +300,13 @@ class ScreenshotRepository @Inject constructor(
                 RuleUpdateResult.NotFound -> RuleEditResult.NotFound
 
                 is RuleUpdateResult.Updated -> {
-                    val changed = updated.previous.keyword != updated.rule.keyword ||
-                        updated.previous.category != updated.rule.category
-                    val requeued = if (changed) {
-                        dao.repointRuleAndRequeue(
-                            ruleId = updated.rule.id,
-                            category = updated.rule.category,
-                            classifierVersion = ScreenshotClassifier.VERSION,
-                        )
-                    } else {
-                        0
-                    }
+                    val requeued = updated.pendingMutation?.let { pending ->
+                        // Advance immediately after the durable rule definition changes.
+                        // If Room throws, stale in-process indexers still revalidate and
+                        // the durable marker remains for startup recovery.
+                        ruleMutationCoordinator.markRulesChanged()
+                        reconcilePendingRuleMutationLocked(pending)
+                    } ?: 0
                     val backlogUpdated = if (applyToBacklog) {
                         applyRuleToUnsortedBacklogLocked(toUserRule(updated.rule))
                     } else {
@@ -338,11 +324,6 @@ class ScreenshotRepository @Inject constructor(
 
     /**
      * Applies a rule to screenshots already sitting in NOT_SORTED.
-     *
-     * Until now a correction only fixed the one screenshot in front of the user and
-     * whatever was scanned afterwards; the identical screenshots already uncategorised
-     * stayed that way, so the fix looked like it had barely worked. This sweeps the
-     * existing NOT_SORTED backlog and moves every row the rule matches.
      *
      * Deliberately scoped to live, unfiled NOT_SORTED rows. A rule is the user's firm
      * instruction, but replaying it across the whole library could overwrite a category
@@ -372,16 +353,57 @@ class ScreenshotRepository @Inject constructor(
     }
 
     /**
+     * Replays an interrupted DataStore-to-Room rule edit and clears its marker.
+     * Safe to call at every foreground/worker preparation and before each mutation.
+     */
+    suspend fun recoverPendingRuleMutation(): Int =
+        ruleMutationCoordinator.withRuleLock { recoverPendingRuleMutationLocked() }
+
+    /** The caller must hold [RuleMutationCoordinator]'s rule lock. */
+    private suspend fun recoverPendingRuleMutationLocked(): Int {
+        val pending = ruleStore.pendingMutation() ?: return 0
+        ruleMutationCoordinator.markRulesChanged()
+        return reconcilePendingRuleMutationLocked(pending)
+    }
+
+    /** The caller must hold [RuleMutationCoordinator]'s rule lock. */
+    private suspend fun reconcilePendingRuleMutationLocked(
+        pending: PendingRuleMutation,
+    ): Int {
+        val reconciled = when (pending.operation) {
+            RuleMutationOperation.REPOINT -> dao.repointRuleAndRequeue(
+                ruleId = pending.ruleId,
+                category = pending.category,
+                classifierVersion = ScreenshotClassifier.VERSION,
+            )
+        }
+        check(ruleStore.clearPendingMutation(pending)) {
+            "Reconciled rule mutation marker changed before it could be cleared"
+        }
+        return reconciled
+    }
+
+    /**
      * Removes a rule after releasing only rows that it owns back to the automatic
      * queue. Database-first ordering avoids permanently orphaning owned rows if the
      * preference write fails; the surviving rule can safely classify them again.
-     * Both writes hold the same lock used by final USER_RULE index commits.
      */
     suspend fun removeRule(id: Long): Int = ruleMutationCoordinator.withRuleLock {
+        recoverPendingRuleMutationLocked()
         val requeued = dao.clearRuleAndRequeue(id)
         ruleStore.remove(id)
+        ruleMutationCoordinator.markRulesChanged()
         requeued
     }
+
+    /** Loads rules and their generation atomically for one indexing batch. */
+    suspend fun currentRuleSnapshot(): RuleSnapshot =
+        ruleMutationCoordinator.withRuleLock {
+            RuleSnapshot(
+                rules = ruleStore.current().map(::toUserRule),
+                generation = ruleMutationCoordinator.generation(),
+            )
+        }
 
     suspend fun currentRules(): List<UserRule> = ruleStore.current().map(::toUserRule)
 
@@ -760,13 +782,29 @@ class ScreenshotRepository @Inject constructor(
     }
 }
 
+/** Rules and the process generation captured under the same mutation lock. */
+data class RuleSnapshot(
+    val rules: List<UserRule>,
+    val generation: Long,
+)
+
 /** Result of a bounded, non-mutating rule match preview. */
 data class RuleMatchPreview(
     val keyword: String,
     val matchingCount: Int,
     val scannedCount: Int,
     val isLimited: Boolean,
-)
+    /** Equivalent durable rules, kept separate from unowned backlog matches. */
+    val existingRules: List<UserRule> = emptyList(),
+) {
+    /** A review warning, not a rejection: the user may intentionally want breadth. */
+    val isBroad: Boolean
+        get() = isLimited || matchingCount >= BROAD_RULE_MATCH_THRESHOLD
+
+    private companion object {
+        const val BROAD_RULE_MATCH_THRESHOLD = 50
+    }
+}
 
 /** Cross-store result exposed to rule-management UI and tests. */
 sealed interface RuleEditResult {

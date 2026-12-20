@@ -31,11 +31,14 @@ class IndexCoordinator @Inject constructor(
 
         return mutex.withLock {
             val candidates = try {
+                // Complete the durable DataStore-to-Room hand-off before selection,
+                // so rows requeued by recovery are eligible in this same pass.
+                repository.recoverPendingRuleMutation()
                 repository.nextPending(limit)
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Throwable) {
-                recordGlobalFailure("Queue selection failed", error)
+                recordGlobalFailure("Queue preparation failed", error)
                 return@withLock IndexBatchResult(
                     candidatesExisted = false,
                     workMayRemain = true,
@@ -58,6 +61,7 @@ class IndexCoordinator @Inject constructor(
     suspend fun prepareAndIndexCandidates(
         prepare: suspend () -> List<ScreenshotEntity>,
     ): IndexBatchResult = mutex.withLock {
+        repository.recoverPendingRuleMutation()
         processLocked(prepare())
     }
 
@@ -76,17 +80,16 @@ class IndexCoordinator @Inject constructor(
         var unexpectedFailure = false
         var accessLost = false
 
-        val rules = try {
-            // One snapshot avoids a DataStore read for every ordinary result. A
-            // tentative USER_RULE match is revalidated by ScreenshotIndexer under
-            // RuleMutationCoordinator immediately before it commits ownership.
-            repository.currentRules()
+        val ruleSnapshot = try {
+            // Rules and generation are captured under the mutation lock after this
+            // coordinator's preparation recovery has completed.
+            repository.currentRuleSnapshot()
         } catch (error: CancellationException) {
             throw error
         } catch (error: Throwable) {
             recordGlobalFailure("Loading indexing rules failed", error)
             unexpectedFailure = true
-            emptyList()
+            RuleSnapshot(emptyList(), generation = 0L)
         }
 
         if (!unexpectedFailure) {
@@ -101,7 +104,11 @@ class IndexCoordinator @Inject constructor(
                         // caller is cancelled. This prevents an ordinary lifecycle
                         // cancellation from leaving an active process claim behind.
                         val outcome = withContext(NonCancellable) {
-                            indexer.index(entity, rules)
+                            indexer.index(
+                                entity = entity,
+                                rules = ruleSnapshot.rules,
+                                ruleGeneration = ruleSnapshot.generation,
+                            )
                         }
                         if (outcome == IndexOutcome.AccessLost) {
                             accessLost = true

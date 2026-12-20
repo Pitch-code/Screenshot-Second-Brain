@@ -57,6 +57,7 @@ class ScreenshotIndexer @Inject constructor(
     suspend fun index(
         entity: ScreenshotEntity,
         rules: List<UserRule> = emptyList(),
+        ruleGeneration: Long = ruleMutationCoordinator.generation(),
         nowSeconds: Long = System.currentTimeMillis() / 1000,
     ): IndexOutcome {
         // Recovery must run before any claim in this process. Once it completes,
@@ -119,31 +120,8 @@ class ScreenshotIndexer @Inject constructor(
                             imageAnalyzer.analyze(decodedBitmap)
                         }
 
-                        if (initialClassification.source == CategorySource.USER_RULE) {
-                            // The batch snapshot is only an optimisation. A rule may
-                            // have been removed or repointed while OCR was running, so
-                            // a tentative USER_RULE decision must re-read DataStore and
-                            // commit while mutations are excluded by the same lock.
-                            ruleMutationCoordinator.withRuleLock {
-                                val latestRules = ruleStore.current().map(::toUserRule)
-                                val latestClassification = traceIndexStage(
-                                    IndexTraceStage.CLASSIFY,
-                                ) {
-                                    classifier.classify(result.text, latestRules)
-                                }.withVisualFallbackIfNeeded(result.text, decodedBitmap)
-
-                                persistIndexResult(
-                                    entity = entity,
-                                    text = result.text,
-                                    classification = latestClassification,
-                                    quality = quality,
-                                    nowSeconds = nowSeconds,
-                                )
-                            }
-                        } else {
-                            // Automatic, visual, unsorted, and manual decisions do not
-                            // depend on durable rule ownership, so they avoid another
-                            // DataStore read and commit without taking the rule lock.
+                        if (initialClassification.source == CategorySource.MANUAL) {
+                            // MANUAL ownership never depends on a sorting-rule snapshot.
                             persistIndexResult(
                                 entity = entity,
                                 text = result.text,
@@ -151,6 +129,32 @@ class ScreenshotIndexer @Inject constructor(
                                 quality = quality,
                                 nowSeconds = nowSeconds,
                             )
+                        } else {
+                            // Every non-manual final commit participates in the rule
+                            // lock. The unchanged fast path only takes the uncontended
+                            // mutex and performs no DataStore read. If generation moved
+                            // while OCR/quality work ran, re-read and reclassify under
+                            // the lock before Room sees automatic, UNSORTED, visual, or
+                            // USER_RULE ownership from an old snapshot.
+                            ruleMutationCoordinator.withRuleLock {
+                                val finalClassification =
+                                    if (ruleMutationCoordinator.generation() == ruleGeneration) {
+                                        initialClassification
+                                    } else {
+                                        val latestRules = ruleStore.current().map(::toUserRule)
+                                        traceIndexStage(IndexTraceStage.CLASSIFY) {
+                                            classifier.classify(result.text, latestRules)
+                                        }.withVisualFallbackIfNeeded(result.text, decodedBitmap)
+                                    }
+
+                                persistIndexResult(
+                                    entity = entity,
+                                    text = result.text,
+                                    classification = finalClassification,
+                                    quality = quality,
+                                    nowSeconds = nowSeconds,
+                                )
+                            }
                         }
 
                         // Empty recognised text is still a successful read. The row's

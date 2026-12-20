@@ -292,6 +292,11 @@ internal fun CategoryPickerDialog(
     var createRule by remember { mutableStateOf(false) }
     var keyword by remember(initialKeyword) { mutableStateOf(initialKeyword) }
     val validation = remember(keyword) { UserRuleKeyword.validate(keyword) }
+    val readyPreview = (rulePreview as? RulePreviewUiState.Ready)
+        ?.preview
+        ?.takeIf { UserRuleKeyword.areEquivalent(it.keyword, validation.normalized) }
+    val equivalentRuleCount = readyPreview?.existingRules?.size ?: 0
+    val hasExistingRule = equivalentRuleCount > 0
 
     LaunchedEffect(createRule, keyword) {
         onRuleKeywordChanged(if (createRule) keyword else "")
@@ -408,12 +413,28 @@ internal fun CategoryPickerDialog(
                             color = MaterialTheme.colorScheme.error,
                         )
 
-                        rulePreview.keyword != validation.normalized ||
-                            rulePreview is RulePreviewUiState.Loading -> Text(
-                                text = stringResource(R.string.detail_rule_preview_loading),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                        hasExistingRule -> Text(
+                            text = if (equivalentRuleCount == 1) {
+                                stringResource(R.string.detail_rule_already_exists)
+                            } else {
+                                pluralStringResource(
+                                    R.plurals.detail_rule_collision_exists,
+                                    equivalentRuleCount,
+                                    equivalentRuleCount,
+                                )
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+
+                        !UserRuleKeyword.areEquivalent(
+                            rulePreview.keyword,
+                            validation.normalized,
+                        ) || rulePreview is RulePreviewUiState.Loading -> Text(
+                            text = stringResource(R.string.detail_rule_preview_loading),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
 
                         rulePreview is RulePreviewUiState.Ready -> {
                             val preview = rulePreview.preview
@@ -436,6 +457,13 @@ internal fun CategoryPickerDialog(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.primary,
                             )
+                            if (preview.isBroad) {
+                                Text(
+                                    text = stringResource(R.string.detail_rule_broad_warning),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            }
                         }
 
                         rulePreview is RulePreviewUiState.Unavailable -> Text(
@@ -456,7 +484,7 @@ internal fun CategoryPickerDialog(
                                 onPick(
                                     category,
                                     validation.normalized.takeIf {
-                                        createRule && validation.isValid
+                                        createRule && validation.isValid && !hasExistingRule
                                     },
                                 )
                             }

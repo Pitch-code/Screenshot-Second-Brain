@@ -55,6 +55,7 @@ class SettingsViewModel @Inject constructor(
     private val failureText = MutableStateFlow<String?>(null)
 
     private val rulePreviewKeyword = MutableStateFlow("")
+    private val ruleMutation = MutableStateFlow<RuleMutationUiState>(RuleMutationUiState.Idle)
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val rulePreview: StateFlow<SettingsRulePreviewState> = rulePreviewKeyword
@@ -95,7 +96,9 @@ class SettingsViewModel @Inject constructor(
             preferences.themeMode,
             preferences.appLockEnabled,
         ) { dyn, mode, lock -> Appearance(dyn, mode, lock) },
-        combine(message, failureText) { m, f -> m to f },
+        combine(message, failureText, ruleMutation) { m, f, mutation ->
+            SettingsFeedback(m, f, mutation)
+        },
         combine(
             repository.observeStateCounts(),
             repository.observeLastError(),
@@ -105,8 +108,8 @@ class SettingsViewModel @Inject constructor(
         val rules = values[0] as List<UserRule>
         val quotaState = values[1] as QuotaState
         val billingState = values[2] as BillingState
-            val appearance = values[3] as Appearance
-        val (msg, failure) = values[4] as Pair<UiMessage?, String?>
+        val appearance = values[3] as Appearance
+        val feedback = values[4] as SettingsFeedback
         val (counts, lastError) = values[5] as Pair<List<IndexStateCount>, String?>
 
         SettingsUiState(
@@ -117,8 +120,9 @@ class SettingsViewModel @Inject constructor(
             themeMode = appearance.themeMode,
             appLockEnabled = appearance.appLock,
             access = repository.currentAccess(),
-            message = msg,
-            failureText = failure,
+            message = feedback.message,
+            failureText = feedback.failureText,
+            ruleMutation = feedback.ruleMutation,
             stateCounts = counts,
             lastError = lastError,
         )
@@ -222,53 +226,91 @@ class SettingsViewModel @Inject constructor(
         keyword: String,
         category: ScreenshotCategory,
     ) {
+        if (ruleMutation.value.isPending) return
+        ruleMutation.value = RuleMutationUiState.Saving(ruleId)
+
         viewModelScope.launch {
-            when (
-                val result = repository.editRule(
-                    ruleId = ruleId,
-                    keyword = keyword,
-                    category = category,
-                    applyToBacklog = true,
-                )
-            ) {
-                is RuleEditResult.Updated -> {
-                    if (result.requeuedCount > 0) scheduleIndexing()
-                    message.value = if (result.backlogUpdatedCount > 0) {
-                        UiMessage.Plural(
-                            R.plurals.settings_rule_updated_matches,
-                            result.backlogUpdatedCount,
-                            listOf(result.backlogUpdatedCount),
-                        )
-                    } else {
-                        UiMessage.Text(R.string.settings_rule_updated)
+            try {
+                when (
+                    val result = repository.editRule(
+                        ruleId = ruleId,
+                        keyword = keyword,
+                        category = category,
+                        applyToBacklog = true,
+                    )
+                ) {
+                    is RuleEditResult.Updated -> {
+                        val scheduled = result.requeuedCount == 0 || scheduleIndexing()
+                        message.value = when {
+                            !scheduled ->
+                                UiMessage.Text(R.string.settings_index_schedule_failed)
+                            result.backlogUpdatedCount > 0 -> UiMessage.Plural(
+                                R.plurals.settings_rule_updated_matches,
+                                result.backlogUpdatedCount,
+                                listOf(result.backlogUpdatedCount),
+                            )
+                            else -> UiMessage.Text(R.string.settings_rule_updated)
+                        }
+                        ruleMutation.value = RuleMutationUiState.EditSucceeded(ruleId)
+                    }
+
+                    is RuleEditResult.InvalidKeyword -> {
+                        message.value = UiMessage.Text(R.string.settings_rule_invalid)
+                        ruleMutation.value = RuleMutationUiState.EditFailed(ruleId)
+                    }
+
+                    is RuleEditResult.DuplicateKeyword -> {
+                        message.value = UiMessage.Text(R.string.settings_rule_duplicate)
+                        ruleMutation.value = RuleMutationUiState.EditFailed(ruleId)
+                    }
+
+                    RuleEditResult.NotFound -> {
+                        message.value = UiMessage.Text(R.string.settings_rule_missing)
+                        ruleMutation.value = RuleMutationUiState.EditFailed(ruleId)
                     }
                 }
-
-                is RuleEditResult.InvalidKeyword ->
-                    message.value = UiMessage.Text(R.string.settings_rule_invalid)
-
-                is RuleEditResult.DuplicateKeyword ->
-                    message.value = UiMessage.Text(R.string.settings_rule_duplicate)
-
-                RuleEditResult.NotFound ->
-                    message.value = UiMessage.Text(R.string.settings_rule_missing)
+            } catch (error: CancellationException) {
+                ruleMutation.value = RuleMutationUiState.Idle
+                throw error
+            } catch (_: Throwable) {
+                message.value = UiMessage.Text(R.string.settings_rule_save_failed)
+                ruleMutation.value = RuleMutationUiState.EditFailed(ruleId)
             }
         }
     }
 
     fun onDeleteRule(id: Long) {
+        if (ruleMutation.value.isPending) return
+        ruleMutation.value = RuleMutationUiState.Deleting(id)
+
         viewModelScope.launch {
-            val requeued = repository.removeRule(id)
-            if (requeued > 0) scheduleIndexing()
-            message.value = if (requeued > 0) {
-                UiMessage.Plural(
-                    R.plurals.settings_rule_deleted_requeued,
-                    requeued,
-                    listOf(requeued),
-                )
-            } else {
-                UiMessage.Text(R.string.settings_rule_deleted)
+            try {
+                val requeued = repository.removeRule(id)
+                val scheduled = requeued == 0 || scheduleIndexing()
+                message.value = when {
+                    !scheduled -> UiMessage.Text(R.string.settings_index_schedule_failed)
+                    requeued > 0 -> UiMessage.Plural(
+                        R.plurals.settings_rule_deleted_requeued,
+                        requeued,
+                        listOf(requeued),
+                    )
+                    else -> UiMessage.Text(R.string.settings_rule_deleted)
+                }
+                ruleMutation.value = RuleMutationUiState.DeleteSucceeded(id)
+            } catch (error: CancellationException) {
+                ruleMutation.value = RuleMutationUiState.Idle
+                throw error
+            } catch (_: Throwable) {
+                message.value = UiMessage.Text(R.string.settings_rule_delete_failed)
+                ruleMutation.value = RuleMutationUiState.DeleteFailed(id)
             }
+        }
+    }
+
+    /** Clears a terminal result after its dialog has reacted to it. */
+    fun onRuleMutationResultHandled() {
+        if (!ruleMutation.value.isPending) {
+            ruleMutation.value = RuleMutationUiState.Idle
         }
     }
 
@@ -400,6 +442,25 @@ data class FolderPickerState(
     val chosen: Set<String> = emptySet(),
 )
 
+sealed interface RuleMutationUiState {
+    val isPending: Boolean
+        get() = this is Saving || this is Deleting
+
+    data object Idle : RuleMutationUiState
+    data class Saving(val ruleId: Long) : RuleMutationUiState
+    data class EditSucceeded(val ruleId: Long) : RuleMutationUiState
+    data class EditFailed(val ruleId: Long) : RuleMutationUiState
+    data class Deleting(val ruleId: Long) : RuleMutationUiState
+    data class DeleteSucceeded(val ruleId: Long) : RuleMutationUiState
+    data class DeleteFailed(val ruleId: Long) : RuleMutationUiState
+}
+
+internal fun RuleMutationUiState.closesEditDialog(ruleId: Long?): Boolean =
+    this is RuleMutationUiState.EditSucceeded && this.ruleId == ruleId
+
+internal fun RuleMutationUiState.closesDeleteDialog(ruleId: Long?): Boolean =
+    this is RuleMutationUiState.DeleteSucceeded && this.ruleId == ruleId
+
 data class SettingsUiState(
     val rules: List<UserRule> = emptyList(),
 
@@ -413,6 +474,7 @@ data class SettingsUiState(
     val access: MediaAccess = MediaAccess.DENIED,
     val message: UiMessage? = null,
     val failureText: String? = null,
+    val ruleMutation: RuleMutationUiState = RuleMutationUiState.Idle,
     val stateCounts: List<IndexStateCount> = emptyList(),
     val lastError: String? = null,
 )
@@ -425,6 +487,12 @@ data class SettingsUiState(
  * was already at that limit. A named type rather than a Triple so the destructuring at
  * the call site cannot silently swap two booleans.
  */
+private data class SettingsFeedback(
+    val message: UiMessage?,
+    val failureText: String?,
+    val ruleMutation: RuleMutationUiState,
+)
+
 private data class Appearance(
     val dynamicColor: Boolean,
     val themeMode: ThemeMode,

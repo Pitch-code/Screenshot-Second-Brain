@@ -1,6 +1,10 @@
 package com.shelfie.core.media
 
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.room.Room
 import com.google.common.truth.Truth.assertThat
 import com.shelfie.core.database.IndexRecoveryBarrier
@@ -8,6 +12,7 @@ import com.shelfie.core.database.ShelfieDatabase
 import com.shelfie.core.database.dao.ScreenshotDao
 import com.shelfie.core.database.entity.ScreenshotEntity
 import com.shelfie.core.database.entity.ScreenshotTextEntity
+import com.shelfie.core.datastore.RuleUpdateResult
 import com.shelfie.core.datastore.ShelfiePreferences
 import com.shelfie.core.datastore.UserRuleStore
 import com.shelfie.core.model.CategorySource
@@ -41,6 +46,9 @@ class ScreenshotRepositoryRuleMutationTest {
     private lateinit var database: ShelfieDatabase
     private lateinit var dao: ScreenshotDao
     private lateinit var dataStoreScope: CoroutineScope
+    private lateinit var dataStore: DataStore<Preferences>
+    private lateinit var ruleStore: UserRuleStore
+    private lateinit var ruleMutationCoordinator: RuleMutationCoordinator
     private lateinit var repository: ScreenshotRepository
 
     @Before
@@ -52,10 +60,12 @@ class ScreenshotRepositoryRuleMutationTest {
         dao = database.screenshotDao()
 
         dataStoreScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        val dataStore = PreferenceDataStoreFactory.create(
+        dataStore = PreferenceDataStoreFactory.create(
             scope = dataStoreScope,
             produceFile = { File(temporaryFolder.root, "repository-rules.preferences_pb") },
         )
+        ruleStore = UserRuleStore(dataStore)
+        ruleMutationCoordinator = RuleMutationCoordinator()
         val accessChecker = MediaAccessChecker(context)
         repository = ScreenshotRepository(
             dao = dao,
@@ -65,10 +75,10 @@ class ScreenshotRepositoryRuleMutationTest {
                 accessChecker = accessChecker,
             ),
             preferences = ShelfiePreferences(dataStore),
-            ruleStore = UserRuleStore(dataStore),
+            ruleStore = ruleStore,
             accessChecker = accessChecker,
             recoveryBarrier = IndexRecoveryBarrier(dao),
-            ruleMutationCoordinator = RuleMutationCoordinator(),
+            ruleMutationCoordinator = ruleMutationCoordinator,
         )
     }
 
@@ -79,7 +89,7 @@ class ScreenshotRepositoryRuleMutationTest {
     }
 
     @Test
-    fun `repointing a keyword refreshes rows owned by its durable id`() = runTest {
+    fun `Detail creation detects and rejects an equivalent existing rule`() = runTest {
         repository.addRuleAndApply("Zerodha", ScreenshotCategory.DOCUMENTS)
         val originalRule = repository.currentRules().single()
         val ownedId = insert(
@@ -88,32 +98,20 @@ class ScreenshotRepositoryRuleMutationTest {
             matchedRuleId = originalRule.id,
             primaryValue = "old document value",
         )
-        val manualId = insert(
-            category = ScreenshotCategory.DOCUMENTS,
-            source = CategorySource.MANUAL,
-            // Source is authoritative even if legacy/corrupt evidence retained an id.
-            matchedRuleId = originalRule.id,
-            primaryValue = "manual value",
-        )
 
-        repository.addRuleAndApply("zerodha", ScreenshotCategory.PAYMENTS)
+        val preview = checkNotNull(repository.previewRuleMatches("zerodha"))
+        val moved = repository.addRuleAndApply("ZERODHA", ScreenshotCategory.PAYMENTS)
 
-        val repointedRule = repository.currentRules().single()
-        assertThat(repointedRule.id).isEqualTo(originalRule.id)
-        assertThat(repointedRule.category).isEqualTo(ScreenshotCategory.PAYMENTS)
+        assertThat(preview.existingRules.map { it.id }).containsExactly(originalRule.id)
+        assertThat(moved).isEqualTo(0)
+        assertThat(repository.currentRules()).containsExactly(originalRule)
 
         val owned = row(ownedId)
-        assertThat(owned.category).isEqualTo(ScreenshotCategory.PAYMENTS)
+        assertThat(owned.category).isEqualTo(ScreenshotCategory.DOCUMENTS)
         assertThat(owned.categorySource).isEqualTo(CategorySource.USER_RULE)
         assertThat(owned.matchedRuleId).isEqualTo(originalRule.id)
-        assertThat(owned.indexState).isEqualTo(IndexState.PENDING)
-        assertThat(owned.primaryValue).isNull()
-        assertThat(owned.primaryAction).isNull()
-
-        val manual = row(manualId)
-        assertThat(manual.category).isEqualTo(ScreenshotCategory.DOCUMENTS)
-        assertThat(manual.categorySource).isEqualTo(CategorySource.MANUAL)
-        assertThat(manual.primaryValue).isEqualTo("manual value")
+        assertThat(owned.indexState).isEqualTo(IndexState.INDEXED)
+        assertThat(owned.primaryValue).isEqualTo("old document value")
     }
 
     @Test
@@ -166,6 +164,112 @@ class ScreenshotRepositoryRuleMutationTest {
         assertThat(filed.indexState).isEqualTo(IndexState.PENDING)
         assertThat(filed.matchedRuleId).isEqualTo(rule.id)
         assertThat(filed.folderId).isEqualTo(44L)
+    }
+
+    @Test
+    fun `case and canonical equivalent edit preserves owned row values and state`() = runTest {
+        repository.addRule("Café menu", ScreenshotCategory.DOCUMENTS)
+        val rule = repository.currentRules().single()
+        val ownedId = insert(
+            category = rule.category,
+            source = CategorySource.USER_RULE,
+            matchedRuleId = rule.id,
+            primaryValue = "keep me",
+        )
+
+        val result = repository.editRule(
+            ruleId = rule.id,
+            keyword = "CAFE\u0301 MENU",
+            category = rule.category,
+        ) as RuleEditResult.Updated
+
+        assertThat(result.rule.keyword).isEqualTo("CAFÉ MENU")
+        assertThat(result.requeuedCount).isEqualTo(0)
+        assertThat(ruleStore.pendingMutation()).isNull()
+        val owned = row(ownedId)
+        assertThat(owned.indexState).isEqualTo(IndexState.INDEXED)
+        assertThat(owned.primaryValue).isEqualTo("keep me")
+        assertThat(owned.primaryAction).isEqualTo(ScreenshotAction.COPY_TEXT)
+        assertThat(owned.matchedRuleId).isEqualTo(rule.id)
+    }
+
+    @Test
+    fun `pending edit recovery repairs Room then clears marker idempotently`() = runTest {
+        repository.addRule("alpha rule", ScreenshotCategory.DOCUMENTS)
+        val rule = repository.currentRules().single()
+        val ownedId = insert(
+            category = rule.category,
+            source = CategorySource.USER_RULE,
+            matchedRuleId = rule.id,
+            primaryValue = "stale value",
+        )
+
+        val interrupted = ruleStore.update(
+            ruleId = rule.id,
+            keyword = "beta rule",
+            category = ScreenshotCategory.PAYMENTS,
+        ) as RuleUpdateResult.Updated
+        assertThat(ruleStore.pendingMutation()).isEqualTo(interrupted.pendingMutation)
+        assertThat(row(ownedId).category).isEqualTo(ScreenshotCategory.DOCUMENTS)
+
+        assertThat(repository.recoverPendingRuleMutation()).isEqualTo(1)
+        assertThat(ruleStore.pendingMutation()).isNull()
+        assertThat(row(ownedId).category).isEqualTo(ScreenshotCategory.PAYMENTS)
+        assertThat(row(ownedId).indexState).isEqualTo(IndexState.PENDING)
+
+        // Simulate death after the Room side but before marker clearing: replaying
+        // the same id/category write is safe and then removes the durable marker.
+        val second = ruleStore.update(
+            ruleId = rule.id,
+            keyword = "gamma rule",
+            category = ScreenshotCategory.STUDY,
+        ) as RuleUpdateResult.Updated
+        val pending = checkNotNull(second.pendingMutation)
+        dao.repointRuleAndRequeue(
+            ruleId = pending.ruleId,
+            category = pending.category,
+            classifierVersion = 1,
+        )
+        assertThat(ruleStore.pendingMutation()).isEqualTo(pending)
+
+        assertThat(repository.recoverPendingRuleMutation()).isEqualTo(1)
+        assertThat(ruleStore.pendingMutation()).isNull()
+        assertThat(row(ownedId).category).isEqualTo(ScreenshotCategory.STUDY)
+        assertThat(row(ownedId).matchedRuleId).isEqualTo(rule.id)
+    }
+
+    @Test
+    fun `legacy equivalent collisions preserve both DataStore ids and Room owners`() = runTest {
+        val field = '\u001F'
+        dataStore.edit { prefs ->
+            prefs[stringPreferencesKey("user_rules_v1")] = listOf(
+                listOf("4", "HDFC  Bank", "DOCUMENTS", "true").joinToString(field.toString()),
+                listOf("9", "HDFC Bank", "PAYMENTS", "true").joinToString(field.toString()),
+            ).joinToString("\n")
+        }
+        val firstOwner = insert(
+            category = ScreenshotCategory.DOCUMENTS,
+            source = CategorySource.USER_RULE,
+            matchedRuleId = 4L,
+            primaryValue = "owner four",
+        )
+        val secondOwner = insert(
+            category = ScreenshotCategory.PAYMENTS,
+            source = CategorySource.USER_RULE,
+            matchedRuleId = 9L,
+            primaryValue = "owner nine",
+        )
+
+        val preview = checkNotNull(repository.previewRuleMatches("hdfc bank"))
+        val added = repository.addRuleAndApply("HDFC Bank", ScreenshotCategory.STUDY)
+
+        assertThat(preview.existingRules.map { it.id }).containsExactly(4L, 9L).inOrder()
+        assertThat(added).isEqualTo(0)
+        assertThat(repository.currentRules().map { it.id }).containsExactly(4L, 9L).inOrder()
+        assertThat(row(firstOwner).matchedRuleId).isEqualTo(4L)
+        assertThat(row(firstOwner).category).isEqualTo(ScreenshotCategory.DOCUMENTS)
+        assertThat(row(secondOwner).matchedRuleId).isEqualTo(9L)
+        assertThat(row(secondOwner).category).isEqualTo(ScreenshotCategory.PAYMENTS)
     }
 
     @Test
@@ -279,7 +383,35 @@ class ScreenshotRepositoryRuleMutationTest {
         assertThat(preview.matchingCount).isEqualTo(2)
         assertThat(preview.scannedCount).isEqualTo(3)
         assertThat(preview.isLimited).isFalse()
+        assertThat(preview.existingRules).isEmpty()
         assertThat(repository.previewRuleMatches("123456")).isNull()
+    }
+
+    @Test
+    fun `preview caps at newest 2000 and reports the 2001st row`() = runTest {
+        repeat(2_001) { index ->
+            val id = insert(
+                category = ScreenshotCategory.NOT_SORTED,
+                source = CategorySource.UNSORTED,
+                matchedRuleId = null,
+                primaryValue = "preview-$index",
+                dateAdded = index.toLong() + 1L,
+            )
+            val text = if (index == 0 || index == 2_000) {
+                "Café menu"
+            } else {
+                "unrelated text $index"
+            }
+            dao.putText(ScreenshotTextEntity(id, text))
+        }
+
+        val preview = checkNotNull(repository.previewRuleMatches("Cafe\u0301 menu"))
+
+        // Only the newest match is in the 2,000-row sample. The matching oldest
+        // (2,001st) row proves ordering is newest-first rather than insertion order.
+        assertThat(preview.matchingCount).isEqualTo(1)
+        assertThat(preview.scannedCount).isEqualTo(2_000)
+        assertThat(preview.isLimited).isTrue()
     }
 
     private suspend fun insert(
@@ -288,13 +420,14 @@ class ScreenshotRepositoryRuleMutationTest {
         matchedRuleId: Long?,
         primaryValue: String,
         folderId: Long? = null,
+        dateAdded: Long = 1_800_000_000L,
     ): Long = dao.insertDiscovered(
         ScreenshotEntity(
             mediaStoreId = System.nanoTime(),
             uri = "content://test/$primaryValue",
             displayName = "$primaryValue.png",
             relativePath = "Pictures/Screenshots/",
-            dateAdded = 1_800_000_000L,
+            dateAdded = dateAdded,
             sizeBytes = 1_000L,
             width = 1080,
             height = 2400,

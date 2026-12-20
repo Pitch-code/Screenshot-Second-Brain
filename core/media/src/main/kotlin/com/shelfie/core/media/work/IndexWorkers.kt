@@ -39,6 +39,9 @@ class IndexWorker @AssistedInject constructor(
         val deadline = SystemClock.elapsedRealtime() + IndexTierPolicy.INDEX_RUN_BUDGET_MILLIS
 
         try {
+            // Heal a DataStore edit interrupted before/after its Room repair before
+            // either stored-text refresh or OCR can commit new ownership.
+            repository.recoverPendingRuleMutation()
             repository.discoverAll()
         } catch (error: CancellationException) {
             throw error

@@ -284,9 +284,11 @@ fun SettingsScreen(
                 SortingRules(
                     rules = state.rules,
                     preview = rulePreview,
+                    mutation = state.ruleMutation,
                     onPreviewKeywordChanged = viewModel::onRulePreviewKeywordChanged,
                     onSave = viewModel::onEditRule,
                     onDelete = viewModel::onDeleteRule,
+                    onMutationHandled = viewModel::onRuleMutationResultHandled,
                 )
             }
 

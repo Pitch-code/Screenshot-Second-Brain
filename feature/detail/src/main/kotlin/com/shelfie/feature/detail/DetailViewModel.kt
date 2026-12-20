@@ -185,10 +185,11 @@ class DetailViewModel @Inject constructor(
     }
 
     /**
-     * Moves this screenshot once and optionally creates a standing OCR-text rule.
+     * Moves this screenshot once and only then attempts an optional standing rule.
      *
-     * The manual move always runs, even if persistence rejects a stale or invalid
-     * optional keyword. Rule creation is an enhancement to the move, never a gate.
+     * The MANUAL Room write is the primary action. Optional DataStore creation and
+     * its backlog sweep happen afterward, so their failure or cancellation cannot
+     * make the category tap disappear.
      */
     fun onCategoryChanged(
         category: ScreenshotCategory,
@@ -196,17 +197,12 @@ class DetailViewModel @Inject constructor(
     ) {
         val id = screenshotId.value ?: return
         viewModelScope.launch {
-            if (ruleKeyword != null) {
-                try {
-                    repository.addRuleAndApply(ruleKeyword, category)
-                } catch (error: CancellationException) {
-                    throw error
-                } catch (_: Throwable) {
-                    // The explicit move below is still the user's primary action.
-                    // A preference write failure must not turn it into a no-op.
-                }
-            }
-            repository.setCategory(id, category)
+            moveManuallyThenCreateOptionalRule(
+                move = { repository.setCategory(id, category) },
+                createRule = ruleKeyword?.let { keyword ->
+                    { repository.addRuleAndApply(keyword, category) }
+                },
+            )
         }
     }
 
@@ -229,6 +225,24 @@ class DetailViewModel @Inject constructor(
             val folder = repository.createFolder(name, icon) ?: return@launch
             repository.setFolder(id, folder.id)
         }
+    }
+}
+
+/** Kept separate so ordering and cancellation semantics are unit-testable. */
+internal suspend fun moveManuallyThenCreateOptionalRule(
+    move: suspend () -> Unit,
+    createRule: (suspend () -> Unit)?,
+) {
+    move()
+    if (createRule == null) return
+
+    try {
+        createRule()
+    } catch (error: CancellationException) {
+        // The manual write already committed. Preserve structured cancellation.
+        throw error
+    } catch (_: Throwable) {
+        // Rule creation is an enhancement to the move, never a gate for it.
     }
 }
 

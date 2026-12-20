@@ -22,11 +22,29 @@ data class StoredRule(
     val enabled: Boolean = true,
 )
 
+enum class RuleMutationOperation {
+    REPOINT,
+}
+
+/**
+ * Durable hand-off from a committed DataStore edit to Room ownership repair.
+ *
+ * The marker is stored in the same DataStore transaction as the changed rule and is
+ * removed only after Room reconciliation succeeds. Replaying it is intentionally
+ * idempotent, so process death before or after the Room write heals on startup.
+ */
+data class PendingRuleMutation(
+    val ruleId: Long,
+    val operation: RuleMutationOperation,
+    val category: ScreenshotCategory,
+)
+
 /** Deterministic result of editing an existing stored rule. */
 sealed interface RuleUpdateResult {
     data class Updated(
         val previous: StoredRule,
         val rule: StoredRule,
+        val pendingMutation: PendingRuleMutation?,
     ) : RuleUpdateResult
 
     data class InvalidKeyword(
@@ -56,6 +74,13 @@ class UserRuleStore @Inject constructor(
         normalizedRules(RuleCodec.decodeAll(prefs[KEY_RULES].orEmpty()))
     }
 
+    /**
+     * Creates a new rule. Equivalent existing rules are rejected, never repointed.
+     *
+     * In particular, several legacy records may collapse to the same equivalence
+     * key after normalisation. Every id remains visible for Settings repair; an
+     * implicit add is not allowed to choose one id and discard the others.
+     */
     suspend fun add(keyword: String, category: ScreenshotCategory): StoredRule? {
         val normalized = UserRuleKeyword.normalizeIfValid(keyword) ?: return null
 
@@ -74,29 +99,17 @@ class UserRuleStore @Inject constructor(
                 upgradeNextId,
                 FIRST_RULE_ID,
             )
+            prefs[KEY_NEXT_RULE_ID] = nextId
 
-            // Re-pointing an existing keyword updates that same durable rule id.
-            // Rows already owned by it must not become orphaned under a new id.
-            val duplicate = existing.firstOrNull {
-                it.keyword.equals(normalized, ignoreCase = true)
-            }
-            val id = duplicate?.id ?: nextId.also { allocatedId ->
-                check(allocatedId < Long.MAX_VALUE) { "User rule id space exhausted" }
-                prefs[KEY_NEXT_RULE_ID] = allocatedId + 1L
-            }
-            if (duplicate != null) {
-                // Persist the upgrade fallback even when this edit only repoints an
-                // existing rule, so a later deletion still cannot lower the cursor.
-                prefs[KEY_NEXT_RULE_ID] = nextId
+            if (existing.any { UserRuleKeyword.areEquivalent(it.keyword, normalized) }) {
+                return@edit
             }
 
-            val updatedRule = StoredRule(id, normalized, category)
-            val withoutDuplicate = existing.filterNot {
-                it.keyword.equals(normalized, ignoreCase = true)
-            }
-
-            prefs[KEY_RULES] = RuleCodec.encodeAll(withoutDuplicate + updatedRule)
-            stored = updatedRule
+            check(nextId < Long.MAX_VALUE) { "User rule id space exhausted" }
+            val created = StoredRule(nextId, normalized, category)
+            prefs[KEY_RULES] = RuleCodec.encodeAll(existing + created)
+            prefs[KEY_NEXT_RULE_ID] = nextId + 1L
+            stored = created
         }
         return stored
     }
@@ -105,8 +118,8 @@ class UserRuleStore @Inject constructor(
      * Edits one rule without reallocating its id or moving the allocation cursor.
      *
      * A keyword owned by another rule is rejected instead of silently repointing or
-     * merging ids. This makes a Settings edit deterministic and leaves both DataStore
-     * and Room ownership untouched when the input cannot be accepted.
+     * merging ids. A semantic keyword/category change writes [PendingRuleMutation]
+     * atomically with the rule so Room ownership can be repaired after process death.
      */
     suspend fun update(
         ruleId: Long,
@@ -130,21 +143,52 @@ class UserRuleStore @Inject constructor(
             val previous = existing.firstOrNull { it.id == ruleId } ?: return@edit
             val duplicate = existing.firstOrNull {
                 it.id != ruleId &&
-                    it.keyword.equals(validation.normalized, ignoreCase = true)
+                    UserRuleKeyword.areEquivalent(it.keyword, validation.normalized)
             }
             if (duplicate != null) {
                 result = RuleUpdateResult.DuplicateKeyword(duplicate.id)
                 return@edit
             }
 
+            val pendingRaw = prefs[KEY_PENDING_MUTATION].orEmpty()
+            val activePending = PendingRuleMutationCodec.decode(pendingRaw)
+            if (pendingRaw.isNotEmpty() && activePending == null) {
+                // Corrupt markers cannot be replayed; discard them rather than
+                // permanently blocking every future Settings edit.
+                prefs.remove(KEY_PENDING_MUTATION)
+            }
+            check(activePending == null) {
+                "Pending rule mutation must be reconciled before another edit"
+            }
+
             val updated = previous.copy(
                 keyword = validation.normalized,
                 category = category,
             )
+            val semanticChanged =
+                !UserRuleKeyword.areEquivalent(previous.keyword, updated.keyword) ||
+                    previous.category != updated.category
+            val pending = if (semanticChanged) {
+                PendingRuleMutation(
+                    ruleId = updated.id,
+                    operation = RuleMutationOperation.REPOINT,
+                    category = updated.category,
+                )
+            } else {
+                null
+            }
+
             prefs[KEY_RULES] = RuleCodec.encodeAll(
                 existing.map { rule -> if (rule.id == ruleId) updated else rule },
             )
-            result = RuleUpdateResult.Updated(previous = previous, rule = updated)
+            if (pending != null) {
+                prefs[KEY_PENDING_MUTATION] = PendingRuleMutationCodec.encode(pending)
+            }
+            result = RuleUpdateResult.Updated(
+                previous = previous,
+                rule = updated,
+                pendingMutation = pending,
+            )
         }
         return result
     }
@@ -166,6 +210,33 @@ class UserRuleStore @Inject constructor(
         }
     }
 
+    suspend fun pendingMutation(): PendingRuleMutation? {
+        var pending: PendingRuleMutation? = null
+        dataStore.edit { prefs ->
+            val raw = prefs[KEY_PENDING_MUTATION].orEmpty()
+            pending = PendingRuleMutationCodec.decode(raw)
+            if (raw.isNotEmpty() && pending == null) {
+                prefs.remove(KEY_PENDING_MUTATION)
+            }
+        }
+        return pending
+    }
+
+    /** Clears only the marker that the caller actually reconciled. */
+    suspend fun clearPendingMutation(expected: PendingRuleMutation): Boolean {
+        var cleared = false
+        dataStore.edit { prefs ->
+            val current = PendingRuleMutationCodec.decode(
+                prefs[KEY_PENDING_MUTATION].orEmpty(),
+            )
+            if (current == expected) {
+                prefs.remove(KEY_PENDING_MUTATION)
+                cleared = true
+            }
+        }
+        return cleared
+    }
+
     // setEnabled lived here and had no callers: the rules screen offers create and
     // delete, not a toggle. [StoredRule.enabled] stays in the model and the codec
     // regardless — it is part of the persisted format, so dropping it would mean a
@@ -174,12 +245,12 @@ class UserRuleStore @Inject constructor(
     suspend fun current(): List<StoredRule> = rules.first()
 
     /**
-     * Normalises historical records without hiding them.
+     * Normalises historical records without hiding or merging them.
      *
-     * Older versions accepted value-shaped keywords. [UserRule] keeps those records
-     * inert, but returning them here lets Settings edit or delete them and keeps their
-     * Room ownership repairable. New adds and edits still reject invalid input before
-     * DataStore is opened.
+     * Older versions accepted value-shaped keywords. [com.shelfie.core.classify.UserRule]
+     * keeps those records inert, but returning them here lets Settings edit or delete
+     * them and keeps every Room owner repairable. NFKC/whitespace collisions remain as
+     * separate records with their original ids until the user repairs them.
      */
     private fun normalizedRules(rules: List<StoredRule>): List<StoredRule> = rules.map { rule ->
         rule.copy(keyword = UserRuleKeyword.normalize(rule.keyword))
@@ -195,6 +266,29 @@ class UserRuleStore @Inject constructor(
         const val FIRST_RULE_ID = 1L
         val KEY_RULES = stringPreferencesKey("user_rules_v1")
         val KEY_NEXT_RULE_ID = longPreferencesKey("user_rules_next_id_v1")
+        val KEY_PENDING_MUTATION = stringPreferencesKey("user_rule_pending_mutation_v1")
+    }
+}
+
+/** Encoding for [PendingRuleMutation]. Unknown/corrupt markers remain inert. */
+internal object PendingRuleMutationCodec {
+    private const val FIELD = '\u001F'
+
+    fun encode(mutation: PendingRuleMutation): String = listOf(
+        mutation.ruleId.toString(),
+        mutation.operation.name,
+        mutation.category.name,
+    ).joinToString(FIELD.toString())
+
+    fun decode(encoded: String): PendingRuleMutation? {
+        val parts = encoded.split(FIELD)
+        if (parts.size != 3) return null
+        val ruleId = parts[0].toLongOrNull() ?: return null
+        val operation = runCatching { RuleMutationOperation.valueOf(parts[1]) }.getOrNull()
+            ?: return null
+        val category = runCatching { ScreenshotCategory.valueOf(parts[2]) }.getOrNull()
+            ?: return null
+        return PendingRuleMutation(ruleId, operation, category)
     }
 }
 
