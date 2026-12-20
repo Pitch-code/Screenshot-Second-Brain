@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.asStateFlow
 const val ACTION_OPEN_SCREENSHOT_REMINDER = "com.shelfie.action.OPEN_SCREENSHOT_REMINDER"
 const val EXTRA_SCREENSHOT_ID = "com.shelfie.core.media.extra.SCREENSHOT_ID"
 const val EXTRA_REMINDER_TOKEN = "com.shelfie.core.media.extra.REMINDER_TOKEN"
+const val REMINDER_ACTIVITY_ALIAS_CLASS_NAME = "com.shelfie.app.ReminderActivityAlias"
 
 private const val MAX_SAVED_CONSUMED_REQUESTS = 32
 private const val PENDING_SCREENSHOT_ID_KEY =
@@ -36,6 +37,7 @@ data class ScreenshotOpenRequest(
 fun reminderOpenRequestFromIntent(intent: Intent?): ScreenshotOpenRequest? {
     if (
         intent == null ||
+        intent.component?.className != REMINDER_ACTIVITY_ALIAS_CLASS_NAME ||
         intent.action != ACTION_OPEN_SCREENSHOT_REMINDER ||
         !intent.hasExtra(EXTRA_SCREENSHOT_ID) ||
         !intent.hasExtra(EXTRA_REMINDER_TOKEN)

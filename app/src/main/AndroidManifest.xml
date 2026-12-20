@@ -65,6 +65,17 @@
         </activity>
 
         <!--
+          Private entry point owned by reminder PendingIntents. MainActivity is exported
+          for the launcher, so accepting reminder extras on it directly would let another
+          app forge a screenshot destination. The system may invoke this alias through
+          Shelfie's immutable PendingIntent; other apps cannot launch it themselves.
+        -->
+        <activity-alias
+            android:name=".ReminderActivityAlias"
+            android:exported="false"
+            android:targetActivity=".MainActivity" />
+
+        <!--
           Share-sheet target. Another re-entry point that costs no notification,
           and in Limited Mode a way to add screenshots without the picker.
         -->

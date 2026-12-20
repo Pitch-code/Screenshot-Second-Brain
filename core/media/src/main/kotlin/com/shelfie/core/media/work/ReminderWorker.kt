@@ -4,6 +4,7 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import androidx.core.app.NotificationCompat
@@ -15,6 +16,7 @@ import com.shelfie.core.media.ACTION_OPEN_SCREENSHOT_REMINDER
 import com.shelfie.core.media.EXTRA_REMINDER_TOKEN
 import com.shelfie.core.media.EXTRA_SCREENSHOT_ID
 import com.shelfie.core.media.REMINDER_CHANNEL_ID
+import com.shelfie.core.media.REMINDER_ACTIVITY_ALIAS_CLASS_NAME
 import com.shelfie.core.media.REMINDER_SCREENSHOT_ID_KEY
 import com.shelfie.core.media.REMINDER_TARGET_EPOCH_SECONDS_KEY
 import com.shelfie.core.media.R
@@ -64,16 +66,12 @@ class ReminderWorker @AssistedInject constructor(
                 },
                 notify = {
                     val manager = checkNotNull(notificationManager)
-                    val launchIntent = applicationContext.packageManager
-                        .getLaunchIntentForPackage(applicationContext.packageName)
-                        ?.let {
-                            configureReminderLaunchIntent(
-                                intent = it,
-                                screenshotId = screenshotId,
-                                reminderToken = expectedReminderAt,
-                            )
-                        }
-                        ?: error("No launch Activity for reminder")
+                    val launchIntent = configureReminderLaunchIntent(
+                        intent = Intent(),
+                        packageName = applicationContext.packageName,
+                        screenshotId = screenshotId,
+                        reminderToken = expectedReminderAt,
+                    )
                     val contentIntent = PendingIntent.getActivity(
                         applicationContext,
                         reminderNotificationId(screenshotId),
@@ -137,9 +135,11 @@ internal suspend fun deliverCurrentReminder(
 /** Adds only the private route identity; notification copy remains screenshot-independent. */
 internal fun configureReminderLaunchIntent(
     intent: Intent,
+    packageName: String,
     screenshotId: Long,
     reminderToken: Long,
 ): Intent = intent.apply {
+    component = ComponentName(packageName, REMINDER_ACTIVITY_ALIAS_CLASS_NAME)
     action = ACTION_OPEN_SCREENSHOT_REMINDER
     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)

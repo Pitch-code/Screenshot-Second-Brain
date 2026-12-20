@@ -18,6 +18,19 @@ class DetailUsageReminderTest {
     }
 
     @Test
+    fun `Activity recreation preserves the counted presentation`() {
+        val beforeRecreation = ViewerPresentationOpenTracker()
+        assertThat(beforeRecreation.shouldRecordOpen(7)).isTrue()
+
+        val restored = ViewerPresentationOpenTracker(
+            checkNotNull(beforeRecreation.snapshotForSave()),
+        )
+
+        assertThat(restored.shouldRecordOpen(7)).isFalse()
+        assertThat(restored.shouldRecordOpen(8)).isTrue()
+    }
+
+    @Test
     fun `dismiss and reopen same id records once in each presentation`() {
         val firstPresentation = ViewerPresentationOpenTracker()
         assertThat(firstPresentation.shouldRecordOpen(7)).isTrue()

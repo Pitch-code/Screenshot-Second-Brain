@@ -1,5 +1,6 @@
 package com.shelfie.core.media
 
+import android.content.ComponentName
 import android.content.Intent
 import android.os.Bundle
 import com.google.common.truth.Truth.assertThat
@@ -19,12 +20,21 @@ class ReminderDestinationTest {
         assertThat(reminderOpenRequestFromIntent(Intent())).isNull()
         assertThat(
             reminderOpenRequestFromIntent(
+                Intent(ACTION_OPEN_SCREENSHOT_REMINDER)
+                    .setComponent(ComponentName(TEST_PACKAGE, "com.shelfie.app.MainActivity"))
+                    .putExtra(EXTRA_SCREENSHOT_ID, 42L)
+                    .putExtra(EXTRA_REMINDER_TOKEN, 1_000L),
+            ),
+        ).isNull()
+        assertThat(
+            reminderOpenRequestFromIntent(
                 reminderIntent(42L, 1_000L).setAction(Intent.ACTION_MAIN),
             ),
         ).isNull()
         assertThat(
             reminderOpenRequestFromIntent(
                 Intent(ACTION_OPEN_SCREENSHOT_REMINDER)
+                    .setComponent(ComponentName(TEST_PACKAGE, REMINDER_ACTIVITY_ALIAS_CLASS_NAME))
                     .putExtra(EXTRA_SCREENSHOT_ID, 42L),
             ),
         ).isNull()
@@ -33,6 +43,7 @@ class ReminderDestinationTest {
         assertThat(
             reminderOpenRequestFromIntent(
                 Intent(ACTION_OPEN_SCREENSHOT_REMINDER)
+                    .setComponent(ComponentName(TEST_PACKAGE, REMINDER_ACTIVITY_ALIAS_CLASS_NAME))
                     .putExtra(EXTRA_SCREENSHOT_ID, "wrong type")
                     .putExtra(EXTRA_REMINDER_TOKEN, 1_000L),
             ),
@@ -107,6 +118,11 @@ class ReminderDestinationTest {
 
     private fun reminderIntent(screenshotId: Long, token: Long): Intent =
         Intent(ACTION_OPEN_SCREENSHOT_REMINDER)
+            .setComponent(ComponentName(TEST_PACKAGE, REMINDER_ACTIVITY_ALIAS_CLASS_NAME))
             .putExtra(EXTRA_SCREENSHOT_ID, screenshotId)
             .putExtra(EXTRA_REMINDER_TOKEN, token)
+
+    private companion object {
+        const val TEST_PACKAGE = "com.pitchcode.shelfie.debug"
+    }
 }

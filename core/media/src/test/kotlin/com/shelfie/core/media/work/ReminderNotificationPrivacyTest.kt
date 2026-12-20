@@ -9,6 +9,7 @@ import com.shelfie.core.media.ACTION_OPEN_SCREENSHOT_REMINDER
 import com.shelfie.core.media.EXTRA_REMINDER_TOKEN
 import com.shelfie.core.media.EXTRA_SCREENSHOT_ID
 import com.shelfie.core.media.R
+import com.shelfie.core.media.REMINDER_ACTIVITY_ALIAS_CLASS_NAME
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -67,12 +68,16 @@ class ReminderNotificationPrivacyTest {
     fun `launch intent carries only the exact private reminder route`() {
         val screenshotId = 42L
         val reminderToken = 1_000L
+        val packageName = "com.pitchcode.shelfie.debug"
         val intent = configureReminderLaunchIntent(
             intent = Intent(),
+            packageName = packageName,
             screenshotId = screenshotId,
             reminderToken = reminderToken,
         )
 
+        assertThat(intent.component?.packageName).isEqualTo(packageName)
+        assertThat(intent.component?.className).isEqualTo(REMINDER_ACTIVITY_ALIAS_CLASS_NAME)
         assertThat(intent.action).isEqualTo(ACTION_OPEN_SCREENSHOT_REMINDER)
         assertThat(intent.getLongExtra(EXTRA_SCREENSHOT_ID, 0L)).isEqualTo(screenshotId)
         assertThat(intent.getLongExtra(EXTRA_REMINDER_TOKEN, 0L)).isEqualTo(reminderToken)

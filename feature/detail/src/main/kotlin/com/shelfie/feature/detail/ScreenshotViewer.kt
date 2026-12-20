@@ -40,6 +40,8 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -91,17 +93,25 @@ private const val SCRIM_ALPHA = 0.55f
 
 /**
  * Presentation-local gate. A new ScreenshotViewer composition gets a new instance,
- * while recomposition and its nested Detail sheet keep the same one.
+ * while recomposition, its nested Detail sheet, and Activity recreation keep the
+ * presentation identity that has already been counted.
  */
-internal class ViewerPresentationOpenTracker {
-    private var presentedScreenshotId: Long? = null
-
+internal class ViewerPresentationOpenTracker(
+    private var presentedScreenshotId: Long? = null,
+) {
     fun shouldRecordOpen(screenshotId: Long): Boolean {
         if (presentedScreenshotId == screenshotId) return false
         presentedScreenshotId = screenshotId
         return true
     }
+
+    internal fun snapshotForSave(): Long? = presentedScreenshotId
 }
+
+private val ViewerPresentationOpenTrackerSaver = Saver<ViewerPresentationOpenTracker, Long>(
+    save = { it.snapshotForSave() },
+    restore = { ViewerPresentationOpenTracker(it) },
+)
 
 /**
  * The screenshot itself, full screen, as the first thing a tap produces.
@@ -125,7 +135,9 @@ fun ScreenshotViewer(
     onDismiss: () -> Unit,
     viewModel: DetailViewModel = hiltViewModel(key = "detail-$screenshotId"),
 ) {
-    val presentationOpenTracker = remember { ViewerPresentationOpenTracker() }
+    val presentationOpenTracker = rememberSaveable(
+        saver = ViewerPresentationOpenTrackerSaver,
+    ) { ViewerPresentationOpenTracker() }
     LaunchedEffect(screenshotId) {
         viewModel.load(screenshotId)
         if (presentationOpenTracker.shouldRecordOpen(screenshotId)) {

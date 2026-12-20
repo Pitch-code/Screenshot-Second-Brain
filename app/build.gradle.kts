@@ -8,6 +8,11 @@ plugins {
 android {
     namespace = "com.shelfie.app"
 
+    testOptions {
+        // Security tests resolve the real non-exported reminder activity alias.
+        unitTests.isIncludeAndroidResources = true
+    }
+
     defaultConfig {
         /*
          * Permanent and unchangeable once published to Play.
@@ -98,4 +103,6 @@ dependencies {
     implementation(libs.androidx.work.runtime)
     implementation(libs.androidx.hilt.work)
     ksp(libs.androidx.hilt.compiler)
+
+    testImplementation(libs.robolectric)
 }
