@@ -5,6 +5,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.shelfie.core.classify.EntityExtractor
 import com.shelfie.core.classify.ExtractedEntities
+import com.shelfie.core.classify.UserRuleKeyword
+import com.shelfie.core.classify.UserRuleKeywordValidation
+import com.shelfie.core.media.RuleMatchPreview
 import com.shelfie.core.media.ScreenshotDeleter
 import com.shelfie.core.media.ScreenshotMetadata
 import com.shelfie.core.media.ScreenshotMetadataReader
@@ -15,13 +18,16 @@ import com.shelfie.core.model.FolderIcon
 import com.shelfie.core.model.Screenshot
 import com.shelfie.core.model.ScreenshotCategory
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -55,6 +61,42 @@ class DetailViewModel @Inject constructor(
     private val screenshotId = MutableStateFlow<Long?>(null)
     private val text = MutableStateFlow<String?>(null)
     private val metadata = MutableStateFlow<ScreenshotMetadata?>(null)
+    private val rulePreviewKeyword = MutableStateFlow("")
+
+    /**
+     * Debounced because typing should not issue a Room query for every character.
+     * Loading is emitted immediately, while category rows remain independently
+     * clickable, so a preview can never block a one-off move.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val rulePreview: StateFlow<RulePreviewUiState> = rulePreviewKeyword
+        .flatMapLatest { rawKeyword ->
+            val validation = UserRuleKeyword.validate(rawKeyword)
+            if (!validation.isValid) {
+                flowOf<RulePreviewUiState>(RulePreviewUiState.Invalid(validation))
+            } else {
+                flow<RulePreviewUiState> {
+                    emit(RulePreviewUiState.Loading(validation.normalized))
+                    delay(RULE_PREVIEW_DEBOUNCE_MILLIS)
+                    val preview = try {
+                        repository.previewRuleMatches(validation.normalized)
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    emit(
+                        preview?.let { RulePreviewUiState.Ready(it) }
+                            ?: RulePreviewUiState.Unavailable(validation.normalized),
+                    )
+                }
+            }
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = RulePreviewUiState.Invalid(UserRuleKeyword.validate("")),
+        )
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val uiState: StateFlow<DetailUiState> = screenshotId
@@ -95,6 +137,7 @@ class DetailViewModel @Inject constructor(
         screenshotId.value = id
         text.value = null
         metadata.value = null
+        rulePreviewKeyword.value = ""
         viewModelScope.launch { text.value = repository.textFor(id) }
     }
 
@@ -137,9 +180,34 @@ class DetailViewModel @Inject constructor(
         selection.delete(launch)
     }
 
-    fun onCategoryChanged(category: ScreenshotCategory) {
+    fun onRuleKeywordChanged(keyword: String) {
+        rulePreviewKeyword.value = keyword
+    }
+
+    /**
+     * Moves this screenshot once and optionally creates a standing OCR-text rule.
+     *
+     * The manual move always runs, even if persistence rejects a stale or invalid
+     * optional keyword. Rule creation is an enhancement to the move, never a gate.
+     */
+    fun onCategoryChanged(
+        category: ScreenshotCategory,
+        ruleKeyword: String? = null,
+    ) {
         val id = screenshotId.value ?: return
-        viewModelScope.launch { repository.setCategory(id, category) }
+        viewModelScope.launch {
+            if (ruleKeyword != null) {
+                try {
+                    repository.addRuleAndApply(ruleKeyword, category)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: Throwable) {
+                    // The explicit move below is still the user's primary action.
+                    // A preference write failure must not turn it into a no-op.
+                }
+            }
+            repository.setCategory(id, category)
+        }
     }
 
     /** Files this screenshot into an existing folder, or unfiles it when null. */
@@ -162,25 +230,26 @@ class DetailViewModel @Inject constructor(
             repository.setFolder(id, folder.id)
         }
     }
-
-    /**
-     * Creates a standing rule from this screenshot.
-     *
-     * Offered at the moment the user notices a wrong category, because that is
-     * the only moment they are motivated to fix it — and one rule then corrects
-     * every future screenshot containing the same term.
-     */
-    fun onCreateRule(keyword: String, category: ScreenshotCategory) {
-        val id = screenshotId.value ?: return
-        viewModelScope.launch {
-            // Also sweeps the NOT_SORTED backlog, so correcting one screenshot fixes
-            // every identical one already sitting uncategorised — not just this tile
-            // and whatever is scanned next.
-            repository.addRuleAndApply(keyword, category)
-            repository.setCategory(id, category)
-        }
-    }
 }
+
+sealed interface RulePreviewUiState {
+    val keyword: String
+
+    data class Invalid(
+        val validation: UserRuleKeywordValidation,
+    ) : RulePreviewUiState {
+        override val keyword: String = validation.normalized
+    }
+
+    data class Loading(override val keyword: String) : RulePreviewUiState
+    data class Ready(val preview: RuleMatchPreview) : RulePreviewUiState {
+        override val keyword: String = preview.keyword
+    }
+
+    data class Unavailable(override val keyword: String) : RulePreviewUiState
+}
+
+private const val RULE_PREVIEW_DEBOUNCE_MILLIS = 350L
 
 data class DetailUiState(
     val screenshot: Screenshot? = null,

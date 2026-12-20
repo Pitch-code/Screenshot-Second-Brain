@@ -74,6 +74,7 @@ fun SettingsScreen(
     viewModel: SettingsViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val rulePreview by viewModel.rulePreview.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -275,6 +276,17 @@ fun SettingsScreen(
                             Text(stringResource(R.string.settings_folders_manage))
                         }
                     },
+                )
+            }
+
+            item { SectionHeader(stringResource(R.string.settings_section_rules)) }
+            item {
+                SortingRules(
+                    rules = state.rules,
+                    preview = rulePreview,
+                    onPreviewKeywordChanged = viewModel::onRulePreviewKeywordChanged,
+                    onSave = viewModel::onEditRule,
+                    onDelete = viewModel::onDeleteRule,
                 )
             }
 

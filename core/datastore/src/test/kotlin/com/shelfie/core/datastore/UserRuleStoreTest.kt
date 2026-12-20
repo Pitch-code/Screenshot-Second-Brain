@@ -81,6 +81,103 @@ class UserRuleStoreTest {
     }
 
     @Test
+    fun `invalid legacy rule stays repairable without lowering allocation cursor`() = runTest {
+        val dataStore = PreferenceDataStoreFactory.create(
+            scope = backgroundScope,
+            produceFile = { File(temporaryFolder.root, "invalid-upgrade.preferences_pb") },
+        )
+        dataStore.edit { prefs ->
+            prefs[stringPreferencesKey("user_rules_v1")] = RuleCodec.encodeAll(
+                listOf(
+                    StoredRule(4, "alpha rule", ScreenshotCategory.DOCUMENTS),
+                    StoredRule(9, "123456", ScreenshotCategory.PAYMENTS),
+                ),
+            )
+        }
+        val store = UserRuleStore(dataStore)
+
+        assertThat(store.current().map { it.id }).containsExactly(4L, 9L).inOrder()
+        val added = checkNotNull(store.add("gamma rule", ScreenshotCategory.STUDY))
+        val repaired = store.update(
+            ruleId = 9L,
+            keyword = "payment reference",
+            category = ScreenshotCategory.PAYMENTS,
+        ) as RuleUpdateResult.Updated
+
+        assertThat(added.id).isEqualTo(10L)
+        assertThat(repaired.rule.id).isEqualTo(9L)
+        assertThat(repaired.rule.keyword).isEqualTo("payment reference")
+        assertThat(store.current().map { it.id }).containsExactly(4L, 9L, 10L).inOrder()
+    }
+
+    @Test
+    fun `update preserves id and cursor while normalizing the keyword`() = runTest {
+        val dataStore = PreferenceDataStoreFactory.create(
+            scope = backgroundScope,
+            produceFile = { File(temporaryFolder.root, "update.preferences_pb") },
+        )
+        val store = UserRuleStore(dataStore)
+        val first = checkNotNull(store.add("alpha rule", ScreenshotCategory.DOCUMENTS))
+        val second = checkNotNull(store.add("beta rule", ScreenshotCategory.PAYMENTS))
+
+        val result = store.update(
+            ruleId = first.id,
+            keyword = "  gamma   rule  ",
+            category = ScreenshotCategory.STUDY,
+        )
+
+        val updated = result as RuleUpdateResult.Updated
+        assertThat(updated.previous).isEqualTo(first)
+        assertThat(updated.rule).isEqualTo(
+            StoredRule(first.id, "gamma rule", ScreenshotCategory.STUDY),
+        )
+        assertThat(store.current()).containsExactly(updated.rule, second).inOrder()
+
+        store.remove(second.id)
+        val next = checkNotNull(store.add("delta rule", ScreenshotCategory.TRAVEL))
+        assertThat(next.id).isEqualTo(3L)
+    }
+
+    @Test
+    fun `update rejects invalid and duplicate keywords without changing rules`() = runTest {
+        val dataStore = PreferenceDataStoreFactory.create(
+            scope = backgroundScope,
+            produceFile = { File(temporaryFolder.root, "update-rejections.preferences_pb") },
+        )
+        val store = UserRuleStore(dataStore)
+        val first = checkNotNull(store.add("alpha rule", ScreenshotCategory.DOCUMENTS))
+        val second = checkNotNull(store.add("beta rule", ScreenshotCategory.PAYMENTS))
+        val before = store.current()
+
+        val duplicate = store.update(first.id, "  BETA   RULE ", ScreenshotCategory.STUDY)
+        val invalid = store.update(first.id, "₹ 1,299", ScreenshotCategory.STUDY)
+        val missing = store.update(999L, "gamma rule", ScreenshotCategory.STUDY)
+
+        assertThat(duplicate).isEqualTo(RuleUpdateResult.DuplicateKeyword(second.id))
+        assertThat(invalid).isInstanceOf(RuleUpdateResult.InvalidKeyword::class.java)
+        assertThat(missing).isEqualTo(RuleUpdateResult.NotFound)
+        assertThat(store.current()).containsExactlyElementsIn(before).inOrder()
+    }
+
+    @Test
+    fun `invalid add never persists or allocates an id`() = runTest {
+        val dataStore = PreferenceDataStoreFactory.create(
+            scope = backgroundScope,
+            produceFile = { File(temporaryFolder.root, "invalid-add.preferences_pb") },
+        )
+        val store = UserRuleStore(dataStore)
+
+        listOf("123456", "OTP 123456", "₹ 500", "to").forEach { keyword ->
+            assertThat(store.add(keyword, ScreenshotCategory.STUDY)).isNull()
+        }
+        val valid = checkNotNull(store.add("  study   notes ", ScreenshotCategory.STUDY))
+
+        assertThat(valid.id).isEqualTo(1L)
+        assertThat(valid.keyword).isEqualTo("study notes")
+        assertThat(store.current()).containsExactly(valid)
+    }
+
+    @Test
     fun `blank keyword is rejected without allocating an id`() = runTest {
         val dataStore = PreferenceDataStoreFactory.create(
             scope = backgroundScope,

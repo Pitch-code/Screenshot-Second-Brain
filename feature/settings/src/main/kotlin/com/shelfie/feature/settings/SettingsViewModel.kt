@@ -7,23 +7,33 @@ import com.shelfie.core.billing.BillingState
 import com.shelfie.core.billing.PurchaseResult
 import com.shelfie.core.billing.ShelfieBilling
 import com.shelfie.core.classify.UserRule
+import com.shelfie.core.classify.UserRuleKeyword
+import com.shelfie.core.classify.UserRuleKeywordValidation
 import com.shelfie.core.database.dao.IndexStateCount
 import com.shelfie.core.datastore.ShelfiePreferences
 import com.shelfie.core.media.IndexScheduler
 import com.shelfie.core.media.IndexingQuota
 import com.shelfie.core.media.QuotaState
+import com.shelfie.core.media.RuleEditResult
+import com.shelfie.core.media.RuleMatchPreview
 import com.shelfie.core.media.ScreenshotDeleter
 import com.shelfie.core.media.ScreenshotRepository
 import com.shelfie.core.model.MediaFolder
 import com.shelfie.core.model.MediaAccess
+import com.shelfie.core.model.ScreenshotCategory
 import com.shelfie.core.model.ThemeMode
 import dagger.hilt.android.lifecycle.HiltViewModel
 import com.shelfie.core.designsystem.component.UiMessage
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -43,6 +53,38 @@ class SettingsViewModel @Inject constructor(
 
     /** Play's own error text, which arrives already localised. */
     private val failureText = MutableStateFlow<String?>(null)
+
+    private val rulePreviewKeyword = MutableStateFlow("")
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val rulePreview: StateFlow<SettingsRulePreviewState> = rulePreviewKeyword
+        .flatMapLatest { rawKeyword ->
+            val validation = UserRuleKeyword.validate(rawKeyword)
+            if (!validation.isValid) {
+                flowOf<SettingsRulePreviewState>(SettingsRulePreviewState.Invalid(validation))
+            } else {
+                flow<SettingsRulePreviewState> {
+                    emit(SettingsRulePreviewState.Loading(validation.normalized))
+                    delay(RULE_PREVIEW_DEBOUNCE_MILLIS)
+                    val preview = try {
+                        repository.previewRuleMatches(validation.normalized)
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    emit(
+                        preview?.let { SettingsRulePreviewState.Ready(it) }
+                            ?: SettingsRulePreviewState.Unavailable(validation.normalized),
+                    )
+                }
+            }
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = SettingsRulePreviewState.Invalid(UserRuleKeyword.validate("")),
+        )
 
     val state: StateFlow<SettingsUiState> = combine(
         repository.observeRules(),
@@ -171,8 +213,63 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch { preferences.setDynamicColor(enabled) }
     }
 
+    fun onRulePreviewKeywordChanged(keyword: String) {
+        rulePreviewKeyword.value = keyword
+    }
+
+    fun onEditRule(
+        ruleId: Long,
+        keyword: String,
+        category: ScreenshotCategory,
+    ) {
+        viewModelScope.launch {
+            when (
+                val result = repository.editRule(
+                    ruleId = ruleId,
+                    keyword = keyword,
+                    category = category,
+                    applyToBacklog = true,
+                )
+            ) {
+                is RuleEditResult.Updated -> {
+                    if (result.requeuedCount > 0) scheduleIndexing()
+                    message.value = if (result.backlogUpdatedCount > 0) {
+                        UiMessage.Plural(
+                            R.plurals.settings_rule_updated_matches,
+                            result.backlogUpdatedCount,
+                            listOf(result.backlogUpdatedCount),
+                        )
+                    } else {
+                        UiMessage.Text(R.string.settings_rule_updated)
+                    }
+                }
+
+                is RuleEditResult.InvalidKeyword ->
+                    message.value = UiMessage.Text(R.string.settings_rule_invalid)
+
+                is RuleEditResult.DuplicateKeyword ->
+                    message.value = UiMessage.Text(R.string.settings_rule_duplicate)
+
+                RuleEditResult.NotFound ->
+                    message.value = UiMessage.Text(R.string.settings_rule_missing)
+            }
+        }
+    }
+
     fun onDeleteRule(id: Long) {
-        viewModelScope.launch { repository.removeRule(id) }
+        viewModelScope.launch {
+            val requeued = repository.removeRule(id)
+            if (requeued > 0) scheduleIndexing()
+            message.value = if (requeued > 0) {
+                UiMessage.Plural(
+                    R.plurals.settings_rule_deleted_requeued,
+                    requeued,
+                    listOf(requeued),
+                )
+            } else {
+                UiMessage.Text(R.string.settings_rule_deleted)
+            }
+        }
     }
 
     /**
@@ -247,11 +344,9 @@ class SettingsViewModel @Inject constructor(
         initialValue = FolderPickerState(),
     )
 
-    // onAddRule lived here and had no callers, along with the settings_rule_saved
-    // string it showed. Rules are created where a wrong category is noticed — the
-    // "also sort future screenshots like this" checkbox in the viewer's Move dialog —
-    // which is the only moment anyone is motivated to write one. This screen lists and
-    // deletes them, and its empty state says exactly that.
+    // Rules are created where a wrong category is noticed, through the explicit
+    // recognised-text section in the viewer's Move dialog. Settings manages the
+    // persisted list and previews edits against the same safe matcher.
 
     /** Plain-text export of the index, written by the caller to a chosen file. */
     suspend fun buildExport(): String = repository.exportIndex()
@@ -280,6 +375,25 @@ class SettingsViewModel @Inject constructor(
         failureText.update { null }
     }
 }
+
+sealed interface SettingsRulePreviewState {
+    val keyword: String
+
+    data class Invalid(
+        val validation: UserRuleKeywordValidation,
+    ) : SettingsRulePreviewState {
+        override val keyword: String = validation.normalized
+    }
+
+    data class Loading(override val keyword: String) : SettingsRulePreviewState
+    data class Ready(val preview: RuleMatchPreview) : SettingsRulePreviewState {
+        override val keyword: String = preview.keyword
+    }
+
+    data class Unavailable(override val keyword: String) : SettingsRulePreviewState
+}
+
+private const val RULE_PREVIEW_DEBOUNCE_MILLIS = 350L
 
 data class FolderPickerState(
     val available: List<MediaFolder> = emptyList(),

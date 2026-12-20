@@ -12,7 +12,22 @@
     <string name="detail_no_text">No text was recognised in this screenshot.</string>
     <string name="detail_delete">Delete</string>
     <string name="detail_pick_category">Move to…</string>
-    <string name="detail_rule_hint">Also sort future screenshots containing \"%1$s\" here</string>
+    <string name="detail_rule_section">Sorting rule</string>
+    <string name="detail_rule_opt_in">Also sort screenshots containing this text</string>
+    <string name="detail_rule_keyword_label">Recognised text to match</string>
+    <string name="detail_rule_text_only_explanation">Rules match whole words in recognised text. They do not match visual content or the source app.</string>
+    <string name="detail_rule_invalid">Use 3–40 characters with at least two letters. Amounts, codes, and reference numbers cannot create a rule. You can still move this screenshot once.</string>
+    <string name="detail_rule_preview_loading">Checking existing unfiled screenshots…</string>
+    <string name="detail_rule_preview_none">No existing unfiled screenshots would move now.</string>
+    <plurals name="detail_rule_preview">
+        <item quantity="one">%d existing unfiled screenshot would move now.</item>
+        <item quantity="other">%d existing unfiled screenshots would move now.</item>
+    </plurals>
+    <plurals name="detail_rule_preview_limited">
+        <item quantity="one">%1$d match in the newest %2$d unfiled screenshots checked.</item>
+        <item quantity="other">%1$d matches in the newest %2$d unfiled screenshots checked.</item>
+    </plurals>
+    <string name="detail_rule_preview_unavailable">The match preview is unavailable. You can still move this screenshot.</string>
     <string name="detail_cancel">Cancel</string>
 
     <string name="viewer_back">Back</string>

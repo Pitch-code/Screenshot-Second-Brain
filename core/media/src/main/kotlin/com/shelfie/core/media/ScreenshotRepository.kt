@@ -6,6 +6,8 @@ import androidx.paging.PagingData
 import androidx.paging.map
 import com.shelfie.core.classify.ScreenshotClassifier
 import com.shelfie.core.classify.UserRule
+import com.shelfie.core.classify.UserRuleKeyword
+import com.shelfie.core.classify.UserRuleKeywordValidation
 import com.shelfie.core.database.IndexRecoveryBarrier
 import com.shelfie.core.database.dao.CategoryCount
 import com.shelfie.core.database.dao.FolderCount
@@ -15,6 +17,7 @@ import com.shelfie.core.database.dao.ScreenshotDao
 import com.shelfie.core.database.entity.ScreenshotEntity
 import com.shelfie.core.database.entity.newFolderEntity
 import com.shelfie.core.database.entity.toDomain
+import com.shelfie.core.datastore.RuleUpdateResult
 import com.shelfie.core.datastore.ShelfiePreferences
 import com.shelfie.core.datastore.StoredRule
 import com.shelfie.core.datastore.UserRuleStore
@@ -30,9 +33,11 @@ import com.shelfie.core.model.ScreenshotCategory
 import com.shelfie.core.model.SearchQuery
 import com.shelfie.core.model.ShelfFilter
 import com.shelfie.core.model.ShelfSortOrder
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -183,17 +188,49 @@ class ScreenshotRepository @Inject constructor(
     }
 
     /**
+     * Counts matching live, unfiled UNSORTED screenshots without touching them.
+     *
+     * OCR transcripts can be large, so previews inspect only the newest
+     * [RULE_PREVIEW_SCAN_LIMIT] eligible rows and report when more rows were left
+     * unscanned. The Room read and pure matching both run away from the main thread.
+     */
+    suspend fun previewRuleMatches(keyword: String): RuleMatchPreview? {
+        val normalized = UserRuleKeyword.normalizeIfValid(keyword) ?: return null
+
+        return withContext(Dispatchers.Default) {
+            val rows = dao.idTextForCategoryPreview(
+                category = ScreenshotCategory.NOT_SORTED,
+                limit = RULE_PREVIEW_SCAN_LIMIT + 1,
+            )
+            val isLimited = rows.size > RULE_PREVIEW_SCAN_LIMIT
+            val sampled = rows.take(RULE_PREVIEW_SCAN_LIMIT)
+            val rule = UserRule(
+                id = PREVIEW_RULE_ID,
+                keyword = normalized,
+                category = ScreenshotCategory.NOT_SORTED,
+            )
+            RuleMatchPreview(
+                keyword = normalized,
+                matchingCount = rule.selectMatchingIds(
+                    sampled.map { it.id to it.text },
+                ).size,
+                scannedCount = sampled.size,
+                isLimited = isLimited,
+            )
+        }
+    }
+
+    /**
      * Creates a rule without sweeping the uncategorised backlog.
      *
      * Repointing is still reconciled here, not only in [addRuleAndApply], so every
      * repository entry point keeps rows already owned by the durable id in sync.
      */
     suspend fun addRule(keyword: String, category: ScreenshotCategory): StoredRule? {
-        val trimmed = keyword.trim()
-        if (trimmed.isEmpty()) return null
+        val normalized = UserRuleKeyword.normalizeIfValid(keyword) ?: return null
 
         return ruleMutationCoordinator.withRuleLock {
-            addRuleLocked(trimmed, category, applyToBacklog = false)?.rule
+            addRuleLocked(normalized, category, applyToBacklog = false)?.rule
         }
     }
 
@@ -209,11 +246,10 @@ class ScreenshotRepository @Inject constructor(
      *   included in this count.
      */
     suspend fun addRuleAndApply(keyword: String, category: ScreenshotCategory): Int {
-        val trimmed = keyword.trim()
-        if (trimmed.isEmpty()) return 0
+        val normalized = UserRuleKeyword.normalizeIfValid(keyword) ?: return 0
 
         return ruleMutationCoordinator.withRuleLock {
-            addRuleLocked(trimmed, category, applyToBacklog = true)?.backlogUpdated ?: 0
+            addRuleLocked(normalized, category, applyToBacklog = true)?.backlogUpdated ?: 0
         }
     }
 
@@ -228,8 +264,9 @@ class ScreenshotRepository @Inject constructor(
         val stored = ruleStore.add(keyword, category) ?: return null
 
         if (previous?.id == stored.id && previous.category != stored.category) {
-            // Update the visible category immediately, then queue OCR-derived values
-            // for refresh. The ownership predicate in Room keeps MANUAL rows safe.
+            // Update the underlying category immediately, then queue OCR-derived
+            // values for refresh. Room protects MANUAL ownership and leaves any
+            // folder assignment intact, so a filed screenshot stays filed.
             dao.repointRuleAndRequeue(
                 ruleId = stored.id,
                 category = stored.category,
@@ -243,6 +280,60 @@ class ScreenshotRepository @Inject constructor(
             0
         }
         return RuleAddResult(stored, backlogUpdated)
+    }
+
+    /**
+     * Edits a durable rule and reconciles its Room-owned rows under the rule lock.
+     *
+     * The id and allocation cursor stay unchanged. Invalid and duplicate keywords
+     * return before Room is touched. A successful semantic change queues rows owned
+     * by this id for fresh OCR-derived values without clearing folder assignments,
+     * and can immediately apply the edited rule to the safe UNSORTED backlog.
+     */
+    suspend fun editRule(
+        ruleId: Long,
+        keyword: String,
+        category: ScreenshotCategory,
+        applyToBacklog: Boolean = false,
+    ): RuleEditResult {
+        val validation = UserRuleKeyword.validate(keyword)
+        if (!validation.isValid) return RuleEditResult.InvalidKeyword(validation)
+
+        return ruleMutationCoordinator.withRuleLock {
+            when (val updated = ruleStore.update(ruleId, validation.normalized, category)) {
+                is RuleUpdateResult.InvalidKeyword ->
+                    RuleEditResult.InvalidKeyword(updated.validation)
+
+                is RuleUpdateResult.DuplicateKeyword ->
+                    RuleEditResult.DuplicateKeyword(updated.existingRuleId)
+
+                RuleUpdateResult.NotFound -> RuleEditResult.NotFound
+
+                is RuleUpdateResult.Updated -> {
+                    val changed = updated.previous.keyword != updated.rule.keyword ||
+                        updated.previous.category != updated.rule.category
+                    val requeued = if (changed) {
+                        dao.repointRuleAndRequeue(
+                            ruleId = updated.rule.id,
+                            category = updated.rule.category,
+                            classifierVersion = ScreenshotClassifier.VERSION,
+                        )
+                    } else {
+                        0
+                    }
+                    val backlogUpdated = if (applyToBacklog) {
+                        applyRuleToUnsortedBacklogLocked(toUserRule(updated.rule))
+                    } else {
+                        0
+                    }
+                    RuleEditResult.Updated(
+                        rule = toUserRule(updated.rule),
+                        requeuedCount = requeued,
+                        backlogUpdatedCount = backlogUpdated,
+                    )
+                }
+            }
+        }
     }
 
     /**
@@ -261,9 +352,11 @@ class ScreenshotRepository @Inject constructor(
      * The caller must hold [RuleMutationCoordinator]'s rule lock.
      */
     private suspend fun applyRuleToUnsortedBacklogLocked(rule: UserRule): Int {
-        if (!rule.enabled || rule.keyword.isBlank()) return 0
+        if (!rule.enabled || !rule.keywordValidation.isValid) return 0
         val rows = dao.idTextForCategory(ScreenshotCategory.NOT_SORTED).map { it.id to it.text }
-        val matchingIds = rule.selectMatchingIds(rows)
+        val matchingIds = withContext(Dispatchers.Default) {
+            rule.selectMatchingIds(rows)
+        }
         if (matchingIds.isEmpty()) return 0
 
         var updated = 0
@@ -658,9 +751,40 @@ class ScreenshotRepository @Inject constructor(
     )
 
     private companion object {
+        /** A preview is informative without loading an arbitrarily large OCR corpus. */
+        const val RULE_PREVIEW_SCAN_LIMIT = 2_000
+        const val PREVIEW_RULE_ID = 0L
+
         /** 30 days, matching the Recently Deleted window in the product spec. */
         const val RECOVERY_WINDOW_SECONDS = 30L * 24 * 60 * 60
     }
+}
+
+/** Result of a bounded, non-mutating rule match preview. */
+data class RuleMatchPreview(
+    val keyword: String,
+    val matchingCount: Int,
+    val scannedCount: Int,
+    val isLimited: Boolean,
+)
+
+/** Cross-store result exposed to rule-management UI and tests. */
+sealed interface RuleEditResult {
+    data class Updated(
+        val rule: UserRule,
+        val requeuedCount: Int,
+        val backlogUpdatedCount: Int,
+    ) : RuleEditResult
+
+    data class InvalidKeyword(
+        val validation: UserRuleKeywordValidation,
+    ) : RuleEditResult
+
+    data class DuplicateKeyword(
+        val existingRuleId: Long,
+    ) : RuleEditResult
+
+    data object NotFound : RuleEditResult
 }
 
 sealed interface ReconcileReport {
