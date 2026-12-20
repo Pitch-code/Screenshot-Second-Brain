@@ -16,21 +16,23 @@ import com.shelfie.core.model.Folder
 import com.shelfie.core.model.FolderIcon
 import com.shelfie.core.model.Screenshot
 import com.shelfie.core.model.SearchDateRange
+import com.shelfie.core.model.SearchQuery
 import com.shelfie.core.model.SearchSpec
 import com.shelfie.core.model.ShelfFilter
 import com.shelfie.core.model.ShelfSortOrder
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -74,46 +76,54 @@ class SearchViewModel @Inject constructor(
     val searchFilters: StateFlow<SearchFilterState> = _searchFilters
 
     /**
-     * Search results.
+     * The one routing decision for Find content.
      *
-     * Text, scope, date, and entity controls enter one combined stream. The complete
-     * spec is debounced by 200ms, and `flatMapLatest` cancels the previous paging
-     * query whenever any part changes.
+     * Both paging streams consume this shared state, so a scope alone starts only
+     * the browse pager, while searchable text or a structured filter starts only
+     * the search pager. Switching modes cancels the old pager before the replacement
+     * is created.
      */
-    @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
-    val results: Flow<PagingData<Screenshot>> = combine(
+    internal val contentMode: StateFlow<FindContentMode> = combine(
         _query,
         selectedFilter,
         _searchFilters,
-    ) { rawText, scope, filters ->
-        SearchSpec(
-            rawText = rawText,
-            scope = scope,
-            dateRange = filters.dateRange,
-            hasLink = filters.hasLink,
-            hasAmount = filters.hasAmount,
-            hasCode = filters.hasCode,
-        )
-    }
-        .debounce(DEBOUNCE_MILLIS)
+        ::findContentMode,
+    )
         .distinctUntilChanged()
-        .flatMapLatest { spec ->
-            repository.search(spec) ?: flowOf(PagingData.empty())
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = FindContentMode.Overview,
+        )
+
+    /** Ranked results, active only for searchable text or structured filters. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val results: Flow<PagingData<Screenshot>> = contentMode
+        .flatMapLatest { mode ->
+            if (mode is FindContentMode.Search) {
+                flow {
+                    // Delay creation, rather than the mode itself. This cancels the
+                    // previous pager immediately while preserving as-you-type debounce.
+                    delay(DEBOUNCE_MILLIS)
+                    emitAll(checkNotNull(repository.search(mode.spec)))
+                }
+            } else {
+                flowOf(PagingData.empty())
+            }
         }
         .cachedIn(viewModelScope)
 
-    /** Contents of the folder or category currently being browsed. */
+    /** Contents of the selected scope, active only when no search criteria exist. */
     @OptIn(ExperimentalCoroutinesApi::class)
-    // No distinctUntilChanged: StateFlow already conflates equal values.
-    val browseItems: Flow<PagingData<Screenshot>> = selectedFilter
-        .flatMapLatest { filter ->
-            if (filter == null) {
-                flowOf(PagingData.empty())
-            } else {
+    val browseItems: Flow<PagingData<Screenshot>> = contentMode
+        .flatMapLatest { mode ->
+            if (mode is FindContentMode.ScopedBrowse) {
                 // Newest first regardless of the shelf's sort preference: inside a
                 // folder the user is looking for something specific, and recency is
                 // the most useful default. The shelf's ordering is its own concern.
-                repository.pagedShelf(filter, ShelfSortOrder.NEWEST_FIRST)
+                repository.pagedShelf(mode.scope, ShelfSortOrder.NEWEST_FIRST)
+            } else {
+                flowOf(PagingData.empty())
             }
         }
         .cachedIn(viewModelScope)
@@ -652,14 +662,63 @@ class SearchViewModel @Inject constructor(
     }
 }
 
+internal sealed interface FindContentMode {
+    data object Overview : FindContentMode
+
+    data class ScopedBrowse(val scope: ShelfFilter) : FindContentMode
+
+    data class Search(val spec: SearchSpec) : FindContentMode
+}
+
+/**
+ * Chooses exactly one Find data source.
+ *
+ * A folder/category narrows either browsing or an actual search; it does not turn
+ * browsing into a hidden structured search by itself. Punctuation-only input has no
+ * searchable tokens and therefore behaves like blank input.
+ */
+internal fun findContentMode(
+    rawText: String,
+    scope: ShelfFilter?,
+    filters: SearchFilterState,
+): FindContentMode {
+    val searchActive = SearchQuery.tokenize(rawText).isNotEmpty() || filters.isActive
+    if (searchActive) {
+        return FindContentMode.Search(
+            SearchSpec(
+                rawText = rawText,
+                scope = scope,
+                dateRange = filters.dateRange,
+                hasLink = filters.hasLink,
+                hasAmount = filters.hasAmount,
+                hasCode = filters.hasCode,
+            ),
+        )
+    }
+
+    return if (scope == null) {
+        FindContentMode.Overview
+    } else {
+        FindContentMode.ScopedBrowse(scope)
+    }
+}
+
 data class SearchFilterState(
     val dateRange: SearchDateRange = SearchDateRange.ANY,
     val hasLink: Boolean = false,
     val hasAmount: Boolean = false,
     val hasCode: Boolean = false,
 ) {
+    val activeCount: Int
+        get() = listOf(
+            dateRange != SearchDateRange.ANY,
+            hasLink,
+            hasAmount,
+            hasCode,
+        ).count { it }
+
     val isActive: Boolean
-        get() = dateRange != SearchDateRange.ANY || hasLink || hasAmount || hasCode
+        get() = activeCount > 0
 }
 
 data class FindUiState(

@@ -5,6 +5,16 @@
     <string name="search_clear">Clear search text</string>
     <string name="search_filters_show">Show search filters</string>
     <string name="search_filters_hide">Hide search filters</string>
+    <plurals name="search_filters_show_active">
+        <item quantity="one">Show search filters, %1$d active</item>
+        <item quantity="other">Show search filters, %1$d active</item>
+    </plurals>
+    <plurals name="search_filters_hide_active">
+        <item quantity="one">Hide search filters, %1$d active</item>
+        <item quantity="other">Hide search filters, %1$d active</item>
+    </plurals>
+    <string name="search_filters_state_collapsed">Collapsed</string>
+    <string name="search_filters_state_expanded">Expanded</string>
     <string name="search_scope">Search scope</string>
     <string name="search_scope_remove">Remove search scope</string>
     <string name="search_date_7_days">Past 7 days</string>
