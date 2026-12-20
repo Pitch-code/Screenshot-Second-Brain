@@ -202,20 +202,22 @@ fun DetailSheet(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    DetailActionChip(
-                        action = primary,
-                        onClick = {
-                            launcher.launch(
-                                action = primary,
-                                primaryValue = screenshot.primaryValue,
-                                fullText = state.text,
-                                firstUrl = entities.urls.firstOrNull(),
-                                firstPhone = entities.phoneNumbers.firstOrNull(),
-                                firstDate = entities.dates.firstOrNull(),
-                                firstTime = entities.times.firstOrNull(),
-                            )
-                        },
-                    )
+                    if (primary != ScreenshotAction.SHARE) {
+                        DetailActionChip(
+                            action = primary,
+                            onClick = {
+                                launcher.launch(
+                                    action = primary,
+                                    primaryValue = screenshot.primaryValue,
+                                    fullText = state.text,
+                                    firstUrl = entities.urls.firstOrNull(),
+                                    firstPhone = entities.phoneNumbers.firstOrNull(),
+                                    firstDate = entities.dates.firstOrNull(),
+                                    firstTime = entities.times.firstOrNull(),
+                                )
+                            },
+                        )
+                    }
                     DetailActionChip(
                         action = ScreenshotAction.SHARE,
                         onClick = {

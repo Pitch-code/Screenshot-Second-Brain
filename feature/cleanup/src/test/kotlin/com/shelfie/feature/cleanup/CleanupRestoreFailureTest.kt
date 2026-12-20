@@ -84,7 +84,7 @@ class CleanupRestoreFailureTest {
         val deleter = ScreenshotDeleter(
             dao = dao,
             requestFactory = TestRequestFactory(context),
-            pickerFiles = PickerFileDeletionBoundary { PickerFileDeletionResult.DELETED },
+            pickerFiles = PickerFileDeletionBoundary { _, _ -> PickerFileDeletionResult.DELETED },
             mediaMutationCoordinator = MediaMutationCoordinator(),
             reminderScheduler = reminderScheduler,
             reminderStateCoordinator = reminderStateCoordinator,

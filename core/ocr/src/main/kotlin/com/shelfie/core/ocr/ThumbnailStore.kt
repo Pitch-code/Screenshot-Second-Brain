@@ -11,16 +11,11 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Durable local copies of picker-imported screenshots.
+ * Legacy downscaled copies from picker imports created before exact-original sharing.
  *
- * The system photo picker grants read access that expires when the process dies,
- * and those grants cannot be made persistable. So in Limited Mode, an image the
- * user hand-picked would render as a blank tile on the next launch unless we keep
- * our own copy.
- *
- * Copies are downscaled and JPEG-compressed, so a few hundred of them cost single
- * -digit megabytes rather than gigabytes. They live in the app's private storage,
- * which means they are removed automatically on uninstall.
+ * New imports use `PickerOriginalStore`; this store remains so upgrades can render and
+ * delete existing private JPEGs safely. It lives in app-private storage and is excluded
+ * from Android backup.
  */
 @Singleton
 class ThumbnailStore @Inject constructor(

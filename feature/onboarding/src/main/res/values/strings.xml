@@ -12,7 +12,7 @@
     <string name="onboarding_trust_body">Shelfie reads the text in your screenshots so you can search them. That reading happens here, on this device.</string>
     <!-- Leads with the screenshot-scoped promise, which survives any later change to
          network usage, then states the stronger verifiable fact separately. -->
-    <string name="onboarding_trust_detail">Your screenshots and the text inside them stay on this phone — nothing is uploaded, and there is no account. Shelfie doesn\'t even have internet permission, so it cannot send anything anywhere.</string>
+    <string name="onboarding_trust_detail">Shelfie never uploads your screenshots or recognised text, and there is no account. It has no internet permission. Only content you deliberately Share or Export is handed to the app or location you choose.</string>
     <string name="onboarding_trust_cta">Continue</string>
 
     <!-- Step 3: rationale, then the system permission dialog. -->

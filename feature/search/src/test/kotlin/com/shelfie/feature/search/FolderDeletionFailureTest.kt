@@ -27,6 +27,8 @@ import com.shelfie.core.media.MediaStoreRequestFactory
 import com.shelfie.core.media.MediaStoreScreenshotSource
 import com.shelfie.core.media.PickerFileDeletionBoundary
 import com.shelfie.core.media.PickerFileDeletionResult
+import com.shelfie.core.media.PickerOriginalStore
+import com.shelfie.core.media.PrivateShareUriFactory
 import com.shelfie.core.media.PermanentDeletionOutcome
 import com.shelfie.core.media.ReminderScheduleSpec
 import com.shelfie.core.media.ReminderScheduler
@@ -34,6 +36,7 @@ import com.shelfie.core.media.ReminderStateCoordinator
 import com.shelfie.core.media.ReminderWorkOperations
 import com.shelfie.core.media.RuleMutationCoordinator
 import com.shelfie.core.media.ScreenshotDeleter
+import com.shelfie.core.media.ScreenshotImageSharer
 import com.shelfie.core.media.ScreenshotRepository
 import com.shelfie.core.model.SearchDateRange
 import com.shelfie.core.model.Screenshot
@@ -105,7 +108,7 @@ class FolderDeletionFailureTest {
         val deleter = ScreenshotDeleter(
             dao = dao,
             requestFactory = TestRequestFactory(context),
-            pickerFiles = PickerFileDeletionBoundary { pickerDeletionResult },
+            pickerFiles = PickerFileDeletionBoundary { _, _ -> pickerDeletionResult },
             mediaMutationCoordinator = MediaMutationCoordinator(),
             reminderScheduler = reminderScheduler,
             reminderStateCoordinator = reminderStateCoordinator,
@@ -124,7 +127,18 @@ class FolderDeletionFailureTest {
             ruleMutationCoordinator = RuleMutationCoordinator(),
             deleter = deleter,
         )
-        viewModel = SearchViewModel(repository, deleter)
+        viewModel = SearchViewModel(
+            repository,
+            deleter,
+            ScreenshotImageSharer(
+                context = context,
+                dao = dao,
+                originalStore = PickerOriginalStore(context, context.contentResolver),
+                privateUriFactory = PrivateShareUriFactory { file ->
+                    Uri.parse("content://test.share/${file.name}")
+                },
+            ),
+        )
 
         runBlocking {
             folderId = dao.insertFolder(

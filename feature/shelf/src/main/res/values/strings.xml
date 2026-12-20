@@ -40,6 +40,13 @@
     <!-- Docked search entry on the shelf. Tapping it opens the Find tab. -->
     <string name="shelf_search_hint">Search your screenshots</string>
 
+    <string name="shelf_share_none">No original image is available to share. Re-add older Limited Mode images to keep their original bytes.</string>
+    <string name="shelf_share_failed">Android could not open the Sharesheet.</string>
+    <plurals name="shelf_share_skipped">
+        <item quantity="one">Shared the available images. %d original was unavailable.</item>
+        <item quantity="other">Shared the available images. %d originals were unavailable.</item>
+    </plurals>
+
     <!-- Free-tier upgrade banner on the shelf. Shown only when screenshots are
          held back by the limit, so it always has something concrete to offer. -->
     <string name="shelf_upgrade_title">You\'re on the free version</string>

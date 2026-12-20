@@ -90,6 +90,13 @@
     <string name="find_folder_restore_failed">Nothing was deleted, but Shelfie could not restore the staged rows yet. The folders stay selected for retry.</string>
 
     <string name="search_no_results_title">No matches for \"%1$s\"</string>
+    <string name="find_share_none">No original image is available to share. Re-add older Limited Mode images to keep their original bytes.</string>
+    <string name="find_share_failed">Android could not open the Sharesheet.</string>
+    <plurals name="find_share_skipped">
+        <item quantity="one">Shared the available images. %d original was unavailable.</item>
+        <item quantity="other">Shared the available images. %d originals were unavailable.</item>
+    </plurals>
+
     <string name="search_filtered_no_results_title">No screenshots match these filters</string>
     <string name="search_no_results_body">Older screenshots finish indexing while your phone is idle and charging, so try again later if it was a while ago.</string>
 

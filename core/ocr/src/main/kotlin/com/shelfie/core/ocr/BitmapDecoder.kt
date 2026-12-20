@@ -11,6 +11,12 @@ import java.io.InputStream
 import javax.inject.Inject
 import javax.inject.Singleton
 
+data class ImageInfo(
+    val width: Int,
+    val height: Int,
+    val mimeType: String?,
+)
+
 /**
  * Memory-safe image decoding.
  *
@@ -49,7 +55,8 @@ class BitmapDecoder @Inject constructor(
             ?.takeIf { (trustedWidth, trustedHeight) ->
                 trustedWidth > 0 && trustedHeight > 0
             }
-            ?: readBounds(uri, throwIfMissing = true)
+            ?: readImageInfo(uri, throwIfMissing = true)
+                ?.let { it.width to it.height }
             ?: return null
 
         val options = BitmapFactory.Options().apply {
@@ -65,9 +72,9 @@ class BitmapDecoder @Inject constructor(
      * Opens [uri] for reading, whether it is a content URI or a plain file.
      *
      * Both forms genuinely occur. MediaStore screenshots arrive as `content://`,
-     * but picker-imported ones are stored as a bare filesystem path — see
-     * `PickerImporter`, which writes `ThumbnailStore`'s absolute path into the
-     * row so the tile survives the picker grant expiring. Parsed back, that path
+     * but picker-imported ones are stored as a bare private filesystem path — see
+     * `PickerImporter`, which writes `PickerOriginalStore`'s exact-copy path into
+     * the row so the tile survives the picker grant expiring. Parsed back, that path
      * yields a Uri with **no scheme at all**.
      *
      * `ContentResolver.openInputStream` rejects a schemeless Uri with
@@ -126,9 +133,13 @@ class BitmapDecoder @Inject constructor(
      * looks tidier and fails 100% of the time.
      */
     fun readBounds(uri: Uri): Pair<Int, Int>? =
-        readBounds(uri, throwIfMissing = false)
+        readImageInfo(uri)?.let { it.width to it.height }
 
-    private fun readBounds(uri: Uri, throwIfMissing: Boolean): Pair<Int, Int>? {
+    /** Reads dimensions and the decoder-confirmed MIME type without allocating pixels. */
+    fun readImageInfo(uri: Uri): ImageInfo? =
+        readImageInfo(uri, throwIfMissing = false)
+
+    private fun readImageInfo(uri: Uri, throwIfMissing: Boolean): ImageInfo? {
         val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
 
         val stream = try {
@@ -143,7 +154,11 @@ class BitmapDecoder @Inject constructor(
         stream.use { BitmapFactory.decodeStream(it, null, options) }
 
         return if (options.outWidth > 0 && options.outHeight > 0) {
-            options.outWidth to options.outHeight
+            ImageInfo(
+                width = options.outWidth,
+                height = options.outHeight,
+                mimeType = options.outMimeType?.takeIf { it.startsWith("image/") },
+            )
         } else {
             null
         }

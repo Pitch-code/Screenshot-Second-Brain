@@ -8,6 +8,7 @@ import com.shelfie.core.media.ContentDigestService
 import com.shelfie.core.media.LocalSha256ContentDigestService
 import com.shelfie.core.media.MediaStoreRequestFactory
 import com.shelfie.core.media.PickerFileDeletionBoundary
+import com.shelfie.core.media.PickerOriginalStore
 import com.shelfie.core.media.ReminderWorkOperations
 import com.shelfie.core.media.ThumbnailPickerFileDeletionBoundary
 import com.shelfie.core.ocr.ThumbnailStore
@@ -48,5 +49,7 @@ object MediaModule {
     @Singleton
     fun providePickerFileDeletionBoundary(
         thumbnailStore: ThumbnailStore,
-    ): PickerFileDeletionBoundary = ThumbnailPickerFileDeletionBoundary(thumbnailStore)
+        originalStore: PickerOriginalStore,
+    ): PickerFileDeletionBoundary =
+        ThumbnailPickerFileDeletionBoundary(thumbnailStore, originalStore)
 }

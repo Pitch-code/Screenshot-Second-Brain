@@ -4,4 +4,5 @@
     <string name="reminder_channel_description">Private reminders you set for saved screenshots</string>
     <string name="reminder_notification_title">Shelfie reminder</string>
     <string name="reminder_notification_text">Open Shelfie to view your saved reminder.</string>
+    <string name="share_images_chooser_title">Share original screenshots</string>
 </resources>

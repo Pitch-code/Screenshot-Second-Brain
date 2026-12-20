@@ -70,10 +70,7 @@
 <p class="sub">Shelfie — screenshot finder for Android<br>Last updated: 20 December 2026</p>
 
 <div class="card">
-  <p><strong>The short version.</strong> Your screenshots and the text inside them stay on your phone.
-  Shelfie has no account, no sign-up, and no server to send anything to. Nobody — including
-  us — can see your screenshots or search your library. Uninstalling the app removes
-  everything it created.</p>
+  <p><strong>The short version.</strong> Shelfie keeps your screenshots and recognised text on your phone and never uploads them. Shelfie has no account, sign-up, or server. Only when you deliberately choose Share or Export does Android hand the selected content to the app or document provider you choose. Nobody — including us — can see your screenshots or search your library.</p>
 </div>
 
 <h2>Who this policy is from</h2>
@@ -87,7 +84,10 @@ purpose: to find your screenshots and read the text inside them so you can searc
 text later.</p>
 <p>You can grant either full access to your images or, on Android 14 and newer, access to only
 the images you individually select. Shelfie works in both cases; with limited access it can
-only see the screenshots you have chosen.</p>
+only see the screenshots you have chosen. Shelfie keeps an exact private copy of each
+Limited Mode or inbound-shared image because the temporary Android grant can expire. That
+copy is used only for offline indexing, display, deletion you request, and explicit sharing,
+and is removed with Shelfie app data.</p>
 
 <h2>What Shelfie does with them</h2>
 <p>Text recognition happens <strong>entirely on your device</strong>, using a recognition model
@@ -98,16 +98,21 @@ mode.</p>
 reminder times, and the most recent viewer-open time and open count recorded by this app
 version — are written to a private database that belongs to the app. Shelfie uses the local
 open fields only to avoid suggesting recently viewed screenshots during age-based cleanup.
-Android prevents other apps from reading this database, and none of these fields leaves your
-device.</p>
+Android prevents other apps from reading this database. Shelfie does not transmit these
+fields automatically.</p>
 
-<h2>What Shelfie sends off your device</h2>
+<h2>What Shelfie sends automatically</h2>
 <p><strong>Nothing.</strong></p>
 <p>There is no analytics, crash reporting, advertising, or off-device tracking in this
 version of the app. Shelfie records viewer-open times and counts only in its private local
 database for age-based cleanup; those records are never transmitted. There is no server
 component. We have no ability to see how many screenshots you have, what is in them, what you
 open, or what you search for.</p>
+<p><strong>User-chosen sharing.</strong> When you tap Share original image, Shelfie gives only
+the selected image or images to Android Sharesheet with temporary read-only access. You then
+choose the receiving app. Shelfie does not include recognised text, notes, detected values or
+other screenshots in that image share. The receiving app handles the selected images under
+its own privacy terms.</p>
 <p>At the time of writing this is verifiable rather than merely promised: the app does not
 declare Android's <code>INTERNET</code> permission, so the operating system will not allow it to
 open a network connection at all. You can check this yourself on the app's Play Store listing
@@ -153,8 +158,9 @@ a new device restores it automatically.</p>
   uninstalling Shelfie, permanently deletes the app's database and everything in it. Your
   actual screenshot files are yours and are left untouched.</li>
 </ul>
-<p>Because nothing is ever transmitted, there is no copy of your data anywhere else for us to
-delete on request.</p>
+<p>Because Shelfie never transmits data automatically, we do not hold a server copy for us to
+delete. A receiving app or document provider you deliberately choose may retain shared or
+exported content under its own terms.</p>
 
 <h2>Children</h2>
 <p>Shelfie is a general-purpose utility and is not directed at children. It does not

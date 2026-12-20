@@ -67,8 +67,10 @@ class PickerImportExpirySerializationTest {
     private lateinit var dataStore: DataStore<Preferences>
     private lateinit var bitmapDecoder: BitmapDecoder
     private lateinit var thumbnailStore: ThumbnailStore
+    private lateinit var originalStore: PickerOriginalStore
     private lateinit var mediaMutationCoordinator: MediaMutationCoordinator
     private lateinit var thumbnailDirectory: File
+    private lateinit var originalDirectory: File
 
     @Before
     fun setUp() {
@@ -84,10 +86,14 @@ class PickerImportExpirySerializationTest {
         )
         bitmapDecoder = BitmapDecoder(context.contentResolver)
         thumbnailStore = ThumbnailStore(context, bitmapDecoder)
+        originalStore = PickerOriginalStore(context, context.contentResolver)
         mediaMutationCoordinator = MediaMutationCoordinator()
         thumbnailDirectory = File(context.filesDir, "picked_thumbnails")
         thumbnailDirectory.deleteRecursively()
         thumbnailDirectory.mkdirs()
+        originalDirectory = File(context.filesDir, PickerOriginalStore.DIRECTORY)
+        originalDirectory.deleteRecursively()
+        originalDirectory.mkdirs()
     }
 
     @After
@@ -95,6 +101,24 @@ class PickerImportExpirySerializationTest {
         dataStoreScope.cancel()
         database.close()
         thumbnailDirectory.deleteRecursively()
+        originalDirectory.deleteRecursively()
+    }
+
+    @Test
+    fun `extensionless import uses decoder MIME for shareable filename`() = runTest {
+        val source = sourceImage("extensionless")
+        val sourceUri = Uri.fromFile(source)
+        val (importer, _) = graph(
+            pickerFiles = ThumbnailPickerFileDeletionBoundary(thumbnailStore, originalStore),
+            recognizer = ImmediateRecognizer("extensionless OCR"),
+        )
+
+        assertThat(importer.import(listOf(sourceUri))).isEqualTo(1)
+
+        val rowId = checkNotNull(dao.idForMediaStoreId(stableKey(sourceUri)))
+        val row = checkNotNull(dao.entityById(rowId))
+        assertThat(File(row.uri).extension).isEqualTo("png")
+        assertThat(File(row.uri).readBytes()).isEqualTo(source.readBytes())
     }
 
     @Test
@@ -104,7 +128,7 @@ class PickerImportExpirySerializationTest {
         val oldRow = seedExpiredPicker(sourceUri, "old private OCR")
         val recognizer = PausingRecognizer("new private OCR")
         val (importer, deleter) = graph(
-            pickerFiles = ThumbnailPickerFileDeletionBoundary(thumbnailStore),
+            pickerFiles = ThumbnailPickerFileDeletionBoundary(thumbnailStore, originalStore),
             recognizer = recognizer,
         )
 
@@ -131,6 +155,8 @@ class PickerImportExpirySerializationTest {
         val saved = checkNotNull(dao.entityById(oldRow.id))
         assertThat(saved.isDeleted).isFalse()
         assertThat(saved.indexState).isEqualTo(IndexState.INDEXED)
+        assertThat(File(saved.uri).readBytes()).isEqualTo(source.readBytes())
+        assertThat(saved.localThumbnailPath).isEqualTo(saved.uri)
         assertThat(File(checkNotNull(saved.localThumbnailPath)).exists()).isTrue()
         assertThat(dao.textFor(saved.id)).isEqualTo("new private OCR")
     }
@@ -169,6 +195,8 @@ class PickerImportExpirySerializationTest {
         val replacement = checkNotNull(dao.entityById(replacementId))
         assertThat(replacement.isDeleted).isFalse()
         assertThat(replacement.indexState).isEqualTo(IndexState.INDEXED)
+        assertThat(File(replacement.uri).readBytes()).isEqualTo(source.readBytes())
+        assertThat(replacement.localThumbnailPath).isEqualTo(replacement.uri)
         assertThat(File(checkNotNull(replacement.localThumbnailPath)).exists()).isTrue()
         assertThat(dao.textFor(replacement.id)).isEqualTo("replacement OCR")
     }
@@ -231,7 +259,7 @@ class PickerImportExpirySerializationTest {
         return PickerImporter(
             dao = dao,
             contentResolver = context.contentResolver,
-            thumbnailStore = thumbnailStore,
+            originalStore = originalStore,
             bitmapDecoder = bitmapDecoder,
             indexCoordinator = indexCoordinator,
             mediaMutationCoordinator = mediaMutationCoordinator,
@@ -321,10 +349,13 @@ class PickerImportExpirySerializationTest {
             resume.countDown()
         }
 
-        override fun delete(mediaStoreId: Long): PickerFileDeletionResult {
+        override fun delete(
+            mediaStoreId: Long,
+            referencedPath: String?,
+        ): PickerFileDeletionResult {
             started.countDown()
             check(resume.await(5, TimeUnit.SECONDS)) { "Timed out waiting to resume deletion" }
-            return delegate.delete(mediaStoreId)
+            return delegate.delete(mediaStoreId, referencedPath)
         }
     }
 

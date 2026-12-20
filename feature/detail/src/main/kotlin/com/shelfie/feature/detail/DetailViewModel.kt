@@ -11,8 +11,10 @@ import com.shelfie.core.media.MAX_USER_NOTE_LENGTH
 import com.shelfie.core.media.ReminderNotificationAvailability
 import com.shelfie.core.media.ReminderPreset
 import com.shelfie.core.media.ReminderScheduler
+import com.shelfie.core.media.ImageSharePreparation
 import com.shelfie.core.media.RuleMatchPreview
 import com.shelfie.core.media.ScreenshotDeleter
+import com.shelfie.core.media.ScreenshotImageSharer
 import com.shelfie.core.media.ScreenshotMetadata
 import com.shelfie.core.media.ScreenshotMetadataReader
 import com.shelfie.core.media.ScreenshotRepository
@@ -51,6 +53,7 @@ class DetailViewModel @Inject constructor(
     private val repository: ScreenshotRepository,
     private val metadataReader: ScreenshotMetadataReader,
     private val reminderScheduler: ReminderScheduler,
+    private val imageSharer: ScreenshotImageSharer,
     deleter: ScreenshotDeleter,
 ) : ViewModel() {
 
@@ -61,7 +64,7 @@ class DetailViewModel @Inject constructor(
      * delete that has to be reverted when the user declines, and a trash request so
      * undo can restore the file is exactly the logic that rots when it exists twice.
      */
-    val selection = ScreenshotSelection(repository, deleter, viewModelScope)
+    val selection = ScreenshotSelection(repository, deleter, imageSharer, viewModelScope)
 
     private val screenshotId = MutableStateFlow<Long?>(null)
     private val text = MutableStateFlow<String?>(null)
@@ -179,6 +182,10 @@ class DetailViewModel @Inject constructor(
             if (screenshotId.value == id) text.value = recognisedText
         }
     }
+
+    /** Builds a read-only original-image Sharesheet payload for this screenshot. */
+    suspend fun prepareImageShare(id: Long): ImageSharePreparation =
+        imageSharer.prepare(listOf(id))
 
     /** Records one explicit full-screen viewer presentation, independent of data caching. */
     fun recordViewerOpen(id: Long) {

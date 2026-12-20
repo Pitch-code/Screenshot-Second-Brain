@@ -10,6 +10,7 @@ import com.shelfie.core.media.FolderPermanentDeletionResult
 import com.shelfie.core.media.PermanentDeletionOutcome
 import com.shelfie.core.media.PermanentDeletionPreparation
 import com.shelfie.core.media.ScreenshotDeleter
+import com.shelfie.core.media.ScreenshotImageSharer
 import com.shelfie.core.media.ScreenshotRepository
 import com.shelfie.core.media.ScreenshotSelection
 import com.shelfie.core.model.Folder
@@ -54,6 +55,7 @@ import javax.inject.Inject
 class SearchViewModel @Inject constructor(
     private val repository: ScreenshotRepository,
     private val deleter: ScreenshotDeleter,
+    private val imageSharer: ScreenshotImageSharer,
 ) : ViewModel() {
 
     /**
@@ -64,7 +66,7 @@ class SearchViewModel @Inject constructor(
      * them. Sharing the controller rather than copying it means a fix to delete or
      * move behaviour applies to both screens by construction.
      */
-    val selection = ScreenshotSelection(repository, deleter, viewModelScope)
+    val selection = ScreenshotSelection(repository, deleter, imageSharer, viewModelScope)
 
     private val _query = MutableStateFlow("")
     val query: StateFlow<String> = _query

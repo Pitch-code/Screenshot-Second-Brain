@@ -29,7 +29,7 @@ class ShareReceiverActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        val uris = extractUris(intent)
+        val uris = extractSharedImageUris(intent)
         if (uris.isEmpty()) {
             toast(getString(R.string.share_nothing_to_add))
             finish()
@@ -51,37 +51,46 @@ class ShareReceiverActivity : ComponentActivity() {
         }
     }
 
-    private fun extractUris(intent: Intent?): List<Uri> {
-        intent ?: return emptyList()
-
-        return when (intent.action) {
-            Intent.ACTION_SEND ->
-                listOfNotNull(intent.getParcelableExtraCompat(Intent.EXTRA_STREAM))
-
-            Intent.ACTION_SEND_MULTIPLE ->
-                intent.getParcelableArrayListExtraCompat(Intent.EXTRA_STREAM)
-
-            else -> emptyList()
-        }
-    }
-
-    @Suppress("DEPRECATION")
-    private fun Intent.getParcelableExtraCompat(name: String): Uri? =
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-            getParcelableExtra(name, Uri::class.java)
-        } else {
-            getParcelableExtra(name) as? Uri
-        }
-
-    @Suppress("DEPRECATION")
-    private fun Intent.getParcelableArrayListExtraCompat(name: String): List<Uri> =
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-            getParcelableArrayListExtra(name, Uri::class.java).orEmpty()
-        } else {
-            (getParcelableArrayListExtra<Uri>(name) ?: arrayListOf()).filterNotNull()
-        }
-
     private fun toast(message: String) {
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
     }
 }
+
+internal fun extractSharedImageUris(intent: Intent?): List<Uri> {
+    intent ?: return emptyList()
+    if (intent.action != Intent.ACTION_SEND && intent.action != Intent.ACTION_SEND_MULTIPLE) {
+        return emptyList()
+    }
+
+    return buildList {
+        if (intent.action == Intent.ACTION_SEND) {
+            intent.getParcelableExtraCompat(Intent.EXTRA_STREAM)?.let(::add)
+        } else {
+            addAll(intent.getParcelableArrayListExtraCompat(Intent.EXTRA_STREAM))
+        }
+        val clip = intent.clipData
+        if (clip != null) {
+            repeat(clip.itemCount) { index ->
+                clip.getItemAt(index).uri?.let(::add)
+            }
+        }
+    }
+        .distinct()
+        .take(PickerImporter.MAX_IMPORT_IMAGES)
+}
+
+@Suppress("DEPRECATION")
+private fun Intent.getParcelableExtraCompat(name: String): Uri? =
+    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+        getParcelableExtra(name, Uri::class.java)
+    } else {
+        getParcelableExtra(name) as? Uri
+    }
+
+@Suppress("DEPRECATION")
+private fun Intent.getParcelableArrayListExtraCompat(name: String): List<Uri> =
+    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+        getParcelableArrayListExtra(name, Uri::class.java).orEmpty()
+    } else {
+        (getParcelableArrayListExtra<Uri>(name) ?: arrayListOf()).filterNotNull()
+    }

@@ -47,6 +47,7 @@
         <item quantity="other">%d selected</item>
     </plurals>
     <string name="selection_clear">Clear selection</string>
+    <string name="selection_share">Share original images</string>
     <string name="selection_move">Move to folder</string>
     <string name="selection_delete">Delete selected</string>
     <plurals name="selection_move_title">
@@ -100,7 +101,7 @@
     <string name="action_add_to_calendar">Add to calendar</string>
     <string name="action_call">Call</string>
     <string name="action_copy_text">Copy text</string>
-    <string name="action_share">Share</string>
+    <string name="action_share">Share text</string>
 
     <!-- Indexing status. Informational, never blocking.
 
