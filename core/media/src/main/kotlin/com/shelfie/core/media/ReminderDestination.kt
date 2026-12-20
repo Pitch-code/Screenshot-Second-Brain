@@ -78,6 +78,7 @@ class ScreenshotOpenRequestState(restoredState: Bundle? = null) {
     fun accept(intent: Intent?): Boolean {
         val request = reminderOpenRequestFromIntent(intent) ?: return false
         if (request == mutablePendingRequest.value || request in consumedRequests) return false
+        mutablePendingRequest.value?.let(::rememberConsumed)
         mutablePendingRequest.value = request
         return true
     }

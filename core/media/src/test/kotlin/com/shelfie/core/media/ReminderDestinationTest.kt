@@ -70,6 +70,40 @@ class ReminderDestinationTest {
     }
 
     @Test
+    fun `superseded request cannot overwrite newer pending route after recreation`() {
+        val oldIntent = reminderIntent(42L, 1_000L)
+        val newerRequest = ScreenshotOpenRequest(42L, 2_000L)
+        val state = ScreenshotOpenRequestState()
+        assertThat(state.accept(oldIntent)).isTrue()
+        assertThat(state.accept(reminderIntent(42L, 2_000L))).isTrue()
+
+        val savedState = Bundle()
+        state.saveState(savedState)
+        val recreated = ScreenshotOpenRequestState(savedState)
+
+        assertThat(recreated.accept(oldIntent)).isFalse()
+        assertThat(recreated.pendingRequest.value).isEqualTo(newerRequest)
+    }
+
+    @Test
+    fun `superseded request cannot replay after newer route was consumed`() {
+        val oldIntent = reminderIntent(42L, 1_000L)
+        val newerIntent = reminderIntent(42L, 2_000L)
+        val newerRequest = ScreenshotOpenRequest(42L, 2_000L)
+        val state = ScreenshotOpenRequestState()
+        state.accept(oldIntent)
+        state.accept(newerIntent)
+        assertThat(state.consume(newerRequest, newerIntent)).isTrue()
+
+        val savedState = Bundle()
+        state.saveState(savedState)
+        val recreated = ScreenshotOpenRequestState(savedState)
+
+        assertThat(recreated.accept(oldIntent)).isFalse()
+        assertThat(recreated.pendingRequest.value).isNull()
+    }
+
+    @Test
     fun `pending request survives Activity state recreation before consumption`() {
         val pending = ScreenshotOpenRequest(42L, 1_000L)
         val originalIntent = reminderIntent(42L, 1_000L)
