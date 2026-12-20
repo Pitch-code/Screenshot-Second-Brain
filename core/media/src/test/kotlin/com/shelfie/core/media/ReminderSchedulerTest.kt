@@ -40,7 +40,8 @@ class ReminderSchedulerTest {
             nowEpochSeconds = 10_000,
         )
 
-        assertThat(spec.uniqueWorkName).isEqualTo("shelfie_reminder_42")
+        assertThat(spec.uniqueWorkName).isEqualTo("shelfie_reminder_42_10100")
+        assertThat(spec.ownerTag).isEqualTo("shelfie_reminder_owner_42")
         assertThat(spec.initialDelayMillis).isEqualTo(100_000)
     }
 

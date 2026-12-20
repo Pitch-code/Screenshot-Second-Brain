@@ -729,7 +729,7 @@ class ScreenshotRepository @Inject constructor(
         val removed = if (missing.isEmpty()) {
             0
         } else {
-            runCatching { dao.removeByMediaStoreIds(missing) }.getOrDefault(0)
+            runCatching { deleter.removeMissingMediaRows(missing) }.getOrDefault(0)
         }
         return PruneResult(removed = removed, stagingRestored = stagedRestored)
     }

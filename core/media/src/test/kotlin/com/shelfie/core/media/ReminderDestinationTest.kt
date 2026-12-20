@@ -1,6 +1,7 @@
 package com.shelfie.core.media
 
 import android.content.Intent
+import android.os.Bundle
 import com.google.common.truth.Truth.assertThat
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -12,31 +13,100 @@ import org.robolectric.annotation.Config
 class ReminderDestinationTest {
 
     @Test
-    fun `intent extraction accepts only a positive screenshot id`() {
+    fun `intent extraction requires action id and logical reminder token`() {
+        assertThat(reminderOpenRequestFromIntent(reminderIntent(42L, 1_000L)))
+            .isEqualTo(ScreenshotOpenRequest(42L, 1_000L))
+        assertThat(reminderOpenRequestFromIntent(Intent())).isNull()
         assertThat(
-            screenshotIdFromReminderIntent(Intent().putExtra(EXTRA_SCREENSHOT_ID, 42L)),
-        ).isEqualTo(42L)
-        assertThat(screenshotIdFromReminderIntent(Intent())).isNull()
-        assertThat(
-            screenshotIdFromReminderIntent(Intent().putExtra(EXTRA_SCREENSHOT_ID, 0L)),
+            reminderOpenRequestFromIntent(
+                reminderIntent(42L, 1_000L).setAction(Intent.ACTION_MAIN),
+            ),
         ).isNull()
         assertThat(
-            screenshotIdFromReminderIntent(Intent().putExtra(EXTRA_SCREENSHOT_ID, -7L)),
+            reminderOpenRequestFromIntent(
+                Intent(ACTION_OPEN_SCREENSHOT_REMINDER)
+                    .putExtra(EXTRA_SCREENSHOT_ID, 42L),
+            ),
+        ).isNull()
+        assertThat(reminderOpenRequestFromIntent(reminderIntent(0L, 1_000L))).isNull()
+        assertThat(reminderOpenRequestFromIntent(reminderIntent(42L, -1L))).isNull()
+        assertThat(
+            reminderOpenRequestFromIntent(
+                Intent(ACTION_OPEN_SCREENSHOT_REMINDER)
+                    .putExtra(EXTRA_SCREENSHOT_ID, "wrong type")
+                    .putExtra(EXTRA_REMINDER_TOKEN, 1_000L),
+            ),
         ).isNull()
     }
 
     @Test
-    fun `consume clears only the request that the shell actually opened`() {
+    fun `consume clears only the exact request and intent the shell opened`() {
         val requests = ScreenshotOpenRequestState()
-        val sourceIntent = Intent().putExtra(EXTRA_SCREENSHOT_ID, 7L)
+        val oldRequest = ScreenshotOpenRequest(7L, 1_000L)
+        val newerRequest = ScreenshotOpenRequest(7L, 2_000L)
+        val newerIntent = reminderIntent(7L, 2_000L)
 
-        assertThat(requests.accept(sourceIntent)).isTrue()
-        assertThat(requests.requestedScreenshotId.value).isEqualTo(7L)
-        assertThat(requests.consume(8L, sourceIntent)).isFalse()
-        assertThat(requests.requestedScreenshotId.value).isEqualTo(7L)
-        assertThat(screenshotIdFromReminderIntent(sourceIntent)).isEqualTo(7L)
-        assertThat(requests.consume(7L, sourceIntent)).isTrue()
-        assertThat(requests.requestedScreenshotId.value).isNull()
-        assertThat(screenshotIdFromReminderIntent(sourceIntent)).isNull()
+        assertThat(requests.accept(reminderIntent(7L, 1_000L))).isTrue()
+        assertThat(requests.accept(newerIntent)).isTrue()
+        assertThat(requests.pendingRequest.value).isEqualTo(newerRequest)
+        assertThat(requests.consume(oldRequest, newerIntent)).isFalse()
+        assertThat(requests.pendingRequest.value).isEqualTo(newerRequest)
+        assertThat(reminderOpenRequestFromIntent(newerIntent)).isEqualTo(newerRequest)
+
+        assertThat(requests.consume(newerRequest, newerIntent)).isTrue()
+        assertThat(requests.pendingRequest.value).isNull()
+        assertThat(reminderOpenRequestFromIntent(newerIntent)).isNull()
     }
+
+    @Test
+    fun `pending request survives Activity state recreation before consumption`() {
+        val pending = ScreenshotOpenRequest(42L, 1_000L)
+        val originalIntent = reminderIntent(42L, 1_000L)
+        val original = ScreenshotOpenRequestState()
+        assertThat(original.accept(originalIntent)).isTrue()
+
+        val savedState = Bundle()
+        original.saveState(savedState)
+        val recreated = ScreenshotOpenRequestState(savedState)
+
+        assertThat(recreated.pendingRequest.value).isEqualTo(pending)
+        assertThat(recreated.accept(originalIntent)).isFalse()
+        assertThat(recreated.pendingRequest.value).isEqualTo(pending)
+    }
+
+    @Test
+    fun `consumed request stays dismissed after recreation but later token opens`() {
+        val first = ScreenshotOpenRequest(42L, 1_000L)
+        val firstIntent = reminderIntent(42L, 1_000L)
+        val original = ScreenshotOpenRequestState()
+        assertThat(original.accept(firstIntent)).isTrue()
+        assertThat(original.consume(first, firstIntent)).isTrue()
+
+        val savedState = Bundle()
+        original.saveState(savedState)
+        val recreated = ScreenshotOpenRequestState(savedState)
+
+        // Simulates the framework restoring an older task Intent despite in-process
+        // extra removal. The saved consumed token prevents a replay.
+        assertThat(recreated.accept(reminderIntent(42L, 1_000L))).isFalse()
+        assertThat(recreated.pendingRequest.value).isNull()
+
+        val later = ScreenshotOpenRequest(42L, 2_000L)
+        val laterIntent = reminderIntent(42L, 2_000L)
+        assertThat(recreated.accept(laterIntent)).isTrue()
+        assertThat(recreated.pendingRequest.value).isEqualTo(later)
+        assertThat(recreated.consume(later, laterIntent)).isTrue()
+
+        val savedAgain = Bundle()
+        recreated.saveState(savedAgain)
+        val recreatedAgain = ScreenshotOpenRequestState(savedAgain)
+        assertThat(recreatedAgain.accept(reminderIntent(42L, 1_000L))).isFalse()
+        assertThat(recreatedAgain.accept(reminderIntent(42L, 2_000L))).isFalse()
+        assertThat(recreatedAgain.pendingRequest.value).isNull()
+    }
+
+    private fun reminderIntent(screenshotId: Long, token: Long): Intent =
+        Intent(ACTION_OPEN_SCREENSHOT_REMINDER)
+            .putExtra(EXTRA_SCREENSHOT_ID, screenshotId)
+            .putExtra(EXTRA_REMINDER_TOKEN, token)
 }

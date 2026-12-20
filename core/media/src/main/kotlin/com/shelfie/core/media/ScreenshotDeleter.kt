@@ -34,12 +34,19 @@ class ScreenshotDeleter @Inject constructor(
     private val requestFactory: MediaStoreRequestFactory,
     private val pickerFiles: PickerFileDeletionBoundary,
     private val mediaMutationCoordinator: MediaMutationCoordinator,
+    private val reminderScheduler: ReminderScheduler,
+    private val reminderStateCoordinator: ReminderStateCoordinator,
 ) {
 
-    /** Hides rows for the shelf/Find undo flow and later expiry. */
+    /** Hides rows for the shelf/Find undo flow and permanently cancels reminders. */
     suspend fun moveToRecentlyDeleted(ids: List<Long>) = withContext(Dispatchers.IO) {
         mediaMutationCoordinator.withMutationLock {
-            dao.softDelete(ids, System.currentTimeMillis() / 1000)
+            val hidden = reminderStateCoordinator.withLock {
+                reminderScheduler.cancelVisibleNotificationsBeforeStateChange(ids)
+                dao.softDelete(ids, System.currentTimeMillis() / 1000)
+            }
+            cancelReminderWork(ids)
+            hidden
         }
     }
 
@@ -65,6 +72,26 @@ class ScreenshotDeleter @Inject constructor(
                 dao.restoreConfirmationStaged(requested)
                 val remainingHidden = rowsByIds(requested).count { it.isDeleted }
                 requested.size - remainingHidden
+            }
+        }
+
+    /**
+     * Removes MediaStore rows whose files disappeared outside Shelfie, while also
+     * retracting any delayed work or already-visible reminder owned by those rows.
+     */
+    suspend fun removeMissingMediaRows(mediaStoreIds: List<Long>): Int =
+        withContext(Dispatchers.IO) {
+            mediaMutationCoordinator.withMutationLock {
+                val requestedMediaIds = mediaStoreIds.distinct()
+                val rowIds = requestedMediaIds
+                    .chunked(SQL_ID_CHUNK)
+                    .flatMap { dao.idsForMediaStoreIds(it) }
+                val removed = reminderStateCoordinator.withLock {
+                    reminderScheduler.cancelVisibleNotificationsBeforeStateChange(rowIds)
+                    dao.removeByMediaStoreIds(requestedMediaIds)
+                }
+                cancelReminderWork(rowIds)
+                removed
             }
         }
 
@@ -97,7 +124,11 @@ class ScreenshotDeleter @Inject constructor(
                     // arrives as the transaction returns, the catch below still knows
                     // exactly what must be restored.
                     withContext(NonCancellable) {
-                        dao.stagePermanentConfirmation(rowIds)
+                        reminderStateCoordinator.withLock {
+                            reminderScheduler.cancelVisibleNotificationsBeforeStateChange(rowIds)
+                            dao.stagePermanentConfirmation(rowIds)
+                        }
+                        reminderScheduler.cancelWorkForDeletedScreenshots(rowIds)
                     }
                     currentCoroutineContext().ensureActive()
                 } catch (error: CancellationException) {
@@ -190,7 +221,11 @@ class ScreenshotDeleter @Inject constructor(
                 val rowIds = rows.map { it.id }
                 try {
                     withContext(NonCancellable) {
-                        dao.stagePermanentConfirmation(rowIds)
+                        reminderStateCoordinator.withLock {
+                            reminderScheduler.cancelVisibleNotificationsBeforeStateChange(rowIds)
+                            dao.stagePermanentConfirmation(rowIds)
+                        }
+                        reminderScheduler.cancelWorkForDeletedScreenshots(rowIds)
                     }
                     currentCoroutineContext().ensureActive()
                 } catch (error: CancellationException) {
@@ -395,7 +430,7 @@ class ScreenshotDeleter @Inject constructor(
         restoreKnownSafeFailures: Boolean,
     ): PendingTransition {
         val batchCompleted = try {
-            dao.markPermanentDeletionPending(rows.map { it.id }) == rows.size
+            markPermanentDeletionPendingAndCancel(rows.map { it.id }) == rows.size
         } catch (error: CancellationException) {
             throw error
         } catch (_: Throwable) {
@@ -411,7 +446,7 @@ class ScreenshotDeleter @Inject constructor(
         rows.forEach { row ->
             var transitionError: String? = null
             val transitioned = try {
-                dao.markPermanentDeletionPending(listOf(row.id)) == 1
+                markPermanentDeletionPendingAndCancel(listOf(row.id)) == 1
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Throwable) {
@@ -680,6 +715,23 @@ class ScreenshotDeleter @Inject constructor(
             throw error
         } catch (_: Throwable) {
             0
+        }
+    }
+
+    private suspend fun markPermanentDeletionPendingAndCancel(ids: List<Long>): Int {
+        val requested = ids.distinct()
+        val transitioned = reminderStateCoordinator.withLock {
+            reminderScheduler.cancelVisibleNotificationsBeforeStateChange(requested)
+            dao.markPermanentDeletionPending(requested)
+        }
+        if (transitioned == requested.size) cancelReminderWork(requested)
+        return transitioned
+    }
+
+    private suspend fun cancelReminderWork(ids: List<Long>) {
+        if (ids.isEmpty()) return
+        withContext(NonCancellable) {
+            reminderScheduler.cancelWorkForDeletedScreenshots(ids)
         }
     }
 

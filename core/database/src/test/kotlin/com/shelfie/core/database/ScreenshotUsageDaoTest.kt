@@ -4,6 +4,7 @@ import androidx.room.Room
 import com.google.common.truth.Truth.assertThat
 import com.shelfie.core.database.dao.ScreenshotDao
 import com.shelfie.core.database.entity.ScreenshotEntity
+import com.shelfie.core.model.ScreenshotSource
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Before
@@ -77,6 +78,53 @@ class ScreenshotUsageDaoTest {
     }
 
     @Test
+    fun `every delete and restore transition cancels reminder metadata`() = runTest {
+        val ordinary = insert(dateAdded = 100)
+        dao.setReminderAt(ordinary, 9_000)
+        assertThat(dao.softDelete(listOf(ordinary), deletedAt = 200)).isEqualTo(1)
+        assertThat(dao.entityById(ordinary)!!.reminderAt).isNull()
+        // Simulate a row hidden by an older build that did not clear this field.
+        setReminderWithRawSql(ordinary, 9_000)
+        assertThat(dao.restore(listOf(ordinary))).isEqualTo(1)
+        assertThat(dao.entityById(ordinary)!!.reminderAt).isNull()
+
+        val staged = insert(dateAdded = 101)
+        dao.setReminderAt(staged, 9_001)
+        assertThat(dao.stagePermanentConfirmation(listOf(staged))).isEqualTo(1)
+        assertThat(dao.entityById(staged)!!.reminderAt).isNull()
+        setReminderWithRawSql(staged, 9_001)
+        assertThat(dao.restoreConfirmationStaged(listOf(staged))).isEqualTo(1)
+        assertThat(dao.entityById(staged)!!.reminderAt).isNull()
+
+        val pending = insert(dateAdded = 102)
+        dao.setReminderAt(pending, 9_002)
+        assertThat(dao.markPermanentDeletionPending(listOf(pending))).isEqualTo(1)
+        assertThat(dao.entityById(pending)!!.reminderAt).isNull()
+        setReminderWithRawSql(pending, 9_002)
+        assertThat(dao.restorePermanentDeletionPending(listOf(pending))).isEqualTo(1)
+        assertThat(dao.entityById(pending)!!.reminderAt).isNull()
+
+        assertThat(dao.persistedReminders()).isEmpty()
+    }
+
+    @Test
+    fun `picker refresh preserves live reminder but never resurrects a deleted one`() = runTest {
+        val id = insert(dateAdded = 100, source = ScreenshotSource.PICKER)
+        val mediaStoreId = dao.entityById(id)!!.mediaStoreId
+        dao.setReminderAt(id, 9_000)
+
+        refreshPicker(mediaStoreId)
+        assertThat(dao.entityById(id)!!.reminderAt).isEqualTo(9_000)
+
+        dao.softDelete(listOf(id), deletedAt = 200)
+        setReminderWithRawSql(id, 9_000)
+        refreshPicker(mediaStoreId)
+        val reactivated = dao.entityById(id)!!
+        assertThat(reactivated.isDeleted).isFalse()
+        assertThat(reactivated.reminderAt).isNull()
+    }
+
+    @Test
     fun `age review uses capture age Keep and only opens tracked by this update`() = runTest {
         val cutoff = 10_000L
         val neverOpenedSinceTracking = insert(dateAdded = cutoff - 1)
@@ -128,12 +176,34 @@ class ScreenshotUsageDaoTest {
         ).doesNotContain(id)
     }
 
+    private suspend fun refreshPicker(mediaStoreId: Long) {
+        assertThat(
+            dao.refreshPickerMetadata(
+                mediaStoreId = mediaStoreId,
+                uri = "file:///refreshed.png",
+                displayName = "refreshed.png",
+                dateAdded = 300,
+                sizeBytes = 2_000,
+                width = 720,
+                height = 1_600,
+                localThumbnailPath = "/private/refreshed.png",
+            ),
+        ).isEqualTo(1)
+    }
+
+    private fun setReminderWithRawSql(id: Long, reminderAt: Long) {
+        database.openHelper.writableDatabase.execSQL(
+            "UPDATE screenshots SET reminder_at = $reminderAt WHERE id = $id",
+        )
+    }
+
     private suspend fun insert(
         dateAdded: Long,
         lastOpenedAt: Long? = null,
         openCount: Long = 0,
         isKept: Boolean = false,
         isDeleted: Boolean = false,
+        source: ScreenshotSource = ScreenshotSource.MEDIA_STORE,
     ): Long {
         val mediaStoreId = nextMediaStoreId++
         return dao.insertDiscovered(
@@ -150,6 +220,7 @@ class ScreenshotUsageDaoTest {
                 openCount = openCount,
                 isKept = isKept,
                 isDeleted = isDeleted,
+                source = source,
             ),
         )
     }

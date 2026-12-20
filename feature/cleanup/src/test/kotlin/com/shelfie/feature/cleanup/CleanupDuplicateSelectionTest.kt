@@ -16,6 +16,10 @@ import com.shelfie.core.media.MediaMutationCoordinator
 import com.shelfie.core.media.MediaStoreRequestFactory
 import com.shelfie.core.media.PickerFileDeletionBoundary
 import com.shelfie.core.media.PickerFileDeletionResult
+import com.shelfie.core.media.ReminderScheduleSpec
+import com.shelfie.core.media.ReminderScheduler
+import com.shelfie.core.media.ReminderStateCoordinator
+import com.shelfie.core.media.ReminderWorkOperations
 import com.shelfie.core.media.ScreenshotDeleter
 import com.shelfie.core.model.IndexState
 import com.shelfie.core.model.ScreenshotSource
@@ -69,6 +73,12 @@ class CleanupDuplicateSelectionTest {
             ).associateBy(ScreenshotEntity::id)
         }
 
+        val reminderStateCoordinator = ReminderStateCoordinator()
+        val reminderScheduler = ReminderScheduler(
+            dao,
+            NoOpReminderWorkOperations,
+            reminderStateCoordinator,
+        )
         val deleter = ScreenshotDeleter(
             dao = dao,
             requestFactory = UnusedRequestFactory,
@@ -83,6 +93,8 @@ class CleanupDuplicateSelectionTest {
                 }
             },
             mediaMutationCoordinator = MediaMutationCoordinator(),
+            reminderScheduler = reminderScheduler,
+            reminderStateCoordinator = reminderStateCoordinator,
         )
         viewModel = CleanupViewModel(
             analyzer = CleanupAnalyzer(
@@ -224,6 +236,13 @@ class CleanupDuplicateSelectionTest {
 
     private fun fileFor(rowId: Long): File =
         File(checkNotNull(insertedRows[rowId]?.localThumbnailPath))
+
+    private object NoOpReminderWorkOperations : ReminderWorkOperations {
+        override suspend fun enqueue(spec: ReminderScheduleSpec) = Unit
+        override suspend fun cancelGeneration(screenshotId: Long, targetEpochSeconds: Long) = Unit
+        override suspend fun cancelNotification(screenshotId: Long) = Unit
+        override suspend fun cancelAll(screenshotId: Long) = Unit
+    }
 
     private object UnusedRequestFactory : MediaStoreRequestFactory {
         override fun createPermanentDeleteRequest(uris: List<Uri>): IntentSender =

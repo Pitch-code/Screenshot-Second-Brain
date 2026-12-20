@@ -5,6 +5,8 @@ import android.app.PendingIntent
 import android.content.Intent
 import androidx.core.app.NotificationCompat
 import com.google.common.truth.Truth.assertThat
+import com.shelfie.core.media.ACTION_OPEN_SCREENSHOT_REMINDER
+import com.shelfie.core.media.EXTRA_REMINDER_TOKEN
 import com.shelfie.core.media.EXTRA_SCREENSHOT_ID
 import com.shelfie.core.media.R
 import org.junit.Test
@@ -62,11 +64,19 @@ class ReminderNotificationPrivacyTest {
     }
 
     @Test
-    fun `launch intent carries only the shared screenshot routing id`() {
+    fun `launch intent carries only the exact private reminder route`() {
         val screenshotId = 42L
-        val intent = configureReminderLaunchIntent(Intent(), screenshotId)
+        val reminderToken = 1_000L
+        val intent = configureReminderLaunchIntent(
+            intent = Intent(),
+            screenshotId = screenshotId,
+            reminderToken = reminderToken,
+        )
 
+        assertThat(intent.action).isEqualTo(ACTION_OPEN_SCREENSHOT_REMINDER)
         assertThat(intent.getLongExtra(EXTRA_SCREENSHOT_ID, 0L)).isEqualTo(screenshotId)
+        assertThat(intent.getLongExtra(EXTRA_REMINDER_TOKEN, 0L)).isEqualTo(reminderToken)
+        assertThat(intent.flags and Intent.FLAG_ACTIVITY_NEW_TASK).isNotEqualTo(0)
         assertThat(intent.flags and Intent.FLAG_ACTIVITY_CLEAR_TOP).isNotEqualTo(0)
         assertThat(intent.flags and Intent.FLAG_ACTIVITY_SINGLE_TOP).isNotEqualTo(0)
     }

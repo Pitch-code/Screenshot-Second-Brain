@@ -48,6 +48,8 @@ class ScreenshotIndexer @Inject constructor(
     private val recoveryBarrier: IndexRecoveryBarrier,
     private val ruleStore: UserRuleStore,
     private val ruleMutationCoordinator: RuleMutationCoordinator,
+    private val reminderScheduler: ReminderScheduler,
+    private val reminderStateCoordinator: ReminderStateCoordinator,
 ) {
 
     /**
@@ -180,7 +182,7 @@ class ScreenshotIndexer @Inject constructor(
             }
         } catch (error: FileNotFoundException) {
             traceIndexStage(IndexTraceStage.DB_WRITE) {
-                dao.softDelete(listOf(entity.id), nowSeconds)
+                markGone(entity.id, nowSeconds)
             }
             IndexOutcome.Gone
         } catch (error: SecurityException) {
@@ -270,6 +272,16 @@ class ScreenshotIndexer @Inject constructor(
         enabled = rule.enabled,
     )
 
+    private suspend fun markGone(screenshotId: Long, nowSeconds: Long) {
+        reminderStateCoordinator.withLock {
+            reminderScheduler.cancelVisibleNotificationsBeforeStateChange(listOf(screenshotId))
+            dao.softDelete(listOf(screenshotId), nowSeconds)
+        }
+        withContext(NonCancellable) {
+            reminderScheduler.cancelWorkForDeletedScreenshots(listOf(screenshotId))
+        }
+    }
+
     private suspend fun persistFailure(
         entity: ScreenshotEntity,
         failure: OcrResult.Failure,
@@ -279,7 +291,7 @@ class ScreenshotIndexer @Inject constructor(
 
         when (failure.reason) {
             OcrFailure.FILE_MISSING -> {
-                dao.softDelete(listOf(entity.id), nowSeconds)
+                markGone(entity.id, nowSeconds)
                 IndexOutcome.Gone
             }
 

@@ -29,4 +29,5 @@ dependencies {
     testImplementation(libs.robolectric)
     testImplementation(libs.androidx.room.testing)
     testImplementation(libs.androidx.datastore.preferences)
+    testImplementation(libs.androidx.work.testing)
 }

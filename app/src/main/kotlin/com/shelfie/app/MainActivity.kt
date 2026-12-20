@@ -27,7 +27,7 @@ import javax.inject.Inject
 // FragmentActivity extends ComponentActivity, so nothing else changes.
 class MainActivity : FragmentActivity() {
 
-    private val screenshotOpenRequests = ScreenshotOpenRequestState()
+    private lateinit var screenshotOpenRequests: ScreenshotOpenRequestState
 
     /**
      * Watches MediaStore while the app is in the foreground. Only a hint — the
@@ -53,12 +53,20 @@ class MainActivity : FragmentActivity() {
         screenshotOpenRequests.accept(intent)
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        screenshotOpenRequests.saveState(outState)
+        super.onSaveInstanceState(outState)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         // Edge-to-edge is enforced for apps targeting API 35+.
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
 
+        screenshotOpenRequests = ScreenshotOpenRequestState(savedInstanceState)
+        // Always inspect the current intent after restoring state. A process-dead task
+        // can receive a genuinely newer reminder together with non-null saved state.
         screenshotOpenRequests.accept(intent)
         val openSearch = intent?.getBooleanExtra(EXTRA_OPEN_SEARCH, false) == true
 
@@ -66,7 +74,7 @@ class MainActivity : FragmentActivity() {
             val appViewModel: ShelfieAppViewModel = hiltViewModel()
             val useDynamicColor by appViewModel.useDynamicColor.collectAsStateWithLifecycle()
             val themeMode by appViewModel.themeMode.collectAsStateWithLifecycle()
-            val requestedScreenshotId by screenshotOpenRequests.requestedScreenshotId
+            val pendingScreenshotRequest by screenshotOpenRequests.pendingRequest
                 .collectAsStateWithLifecycle()
 
             val darkTheme = when (themeMode) {
@@ -122,9 +130,9 @@ class MainActivity : FragmentActivity() {
                     AppLockGate(enabled = appLockEnabled) {
                         ShelfieApp(
                             startOnSearch = openSearch,
-                            requestedScreenshotId = requestedScreenshotId,
-                            onRequestedScreenshotConsumed = {
-                                screenshotOpenRequests.consume(it, intent)
+                            pendingScreenshotRequest = pendingScreenshotRequest,
+                            onScreenshotRequestConsumed = { request ->
+                                screenshotOpenRequests.consume(request, intent)
                             },
                             viewModel = appViewModel,
                         )

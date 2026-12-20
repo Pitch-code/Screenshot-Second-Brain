@@ -49,8 +49,9 @@ interface ScreenshotDao {
 
     /**
      * Refreshes the durable local copy and makes an explicit picker re-import
-     * visible and eligible for a fresh indexing attempt. Folder/category choices
-     * are deliberately retained; generated values and quality signals are cleared.
+     * visible and eligible for a fresh indexing attempt. Folder/category choices and
+     * live reminder ownership are retained; a deleted row can never resurrect an old
+     * reminder. Generated values and quality signals are cleared.
      */
     @Query(
         """
@@ -71,7 +72,11 @@ interface ScreenshotDao {
             primary_action = NULL,
             perceptual_hash = NULL,
             blur_score = NULL,
-            indexed_at = NULL
+            indexed_at = NULL,
+            reminder_at = CASE
+                WHEN is_deleted = 1 THEN NULL
+                ELSE reminder_at
+            END
         WHERE media_store_id = :mediaStoreId AND source = 'PICKER'
         """,
     )
@@ -529,7 +534,9 @@ interface ScreenshotDao {
     @Query(
         """
         UPDATE screenshots
-        SET is_deleted = 1, deleted_at = :deletedAt
+        SET is_deleted = 1,
+            deleted_at = :deletedAt,
+            reminder_at = NULL
         WHERE id IN (:ids)
           AND (
             deleted_at IS NULL
@@ -566,7 +573,9 @@ interface ScreenshotDao {
     @Query(
         """
         UPDATE screenshots
-        SET is_deleted = 1, deleted_at = $CONFIRMATION_STAGED_AT
+        SET is_deleted = 1,
+            deleted_at = $CONFIRMATION_STAGED_AT,
+            reminder_at = NULL
         WHERE id IN (:ids)
           AND (
             deleted_at IS NULL
@@ -602,6 +611,7 @@ interface ScreenshotDao {
         UPDATE screenshots
         SET is_deleted = 0,
             deleted_at = NULL,
+            reminder_at = NULL,
             index_state = CASE
                 WHEN index_state = 'IN_PROGRESS' THEN 'PENDING'
                 ELSE index_state
@@ -626,6 +636,7 @@ interface ScreenshotDao {
         UPDATE screenshots
         SET is_deleted = 0,
             deleted_at = NULL,
+            reminder_at = NULL,
             index_state = CASE
                 WHEN index_state = 'IN_PROGRESS' THEN 'PENDING'
                 ELSE index_state
@@ -654,7 +665,9 @@ interface ScreenshotDao {
     @Query(
         """
         UPDATE screenshots
-        SET is_deleted = 1, deleted_at = $PERMANENT_DELETION_PENDING_AT
+        SET is_deleted = 1,
+            deleted_at = $PERMANENT_DELETION_PENDING_AT,
+            reminder_at = NULL
         WHERE id IN (:ids)
           AND (deleted_at IS NULL OR deleted_at != $LEGACY_MEDIA_TOMBSTONE_DELETED_AT)
         """,
@@ -681,6 +694,7 @@ interface ScreenshotDao {
         UPDATE screenshots
         SET is_deleted = 0,
             deleted_at = NULL,
+            reminder_at = NULL,
             index_state = CASE
                 WHEN index_state = 'IN_PROGRESS' THEN 'PENDING'
                 ELSE index_state

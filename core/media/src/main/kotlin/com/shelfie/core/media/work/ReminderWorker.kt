@@ -11,12 +11,15 @@ import androidx.hilt.work.HiltWorker
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.shelfie.core.database.dao.ScreenshotDao
+import com.shelfie.core.media.ACTION_OPEN_SCREENSHOT_REMINDER
+import com.shelfie.core.media.EXTRA_REMINDER_TOKEN
 import com.shelfie.core.media.EXTRA_SCREENSHOT_ID
 import com.shelfie.core.media.REMINDER_CHANNEL_ID
 import com.shelfie.core.media.REMINDER_SCREENSHOT_ID_KEY
 import com.shelfie.core.media.REMINDER_TARGET_EPOCH_SECONDS_KEY
 import com.shelfie.core.media.R
 import com.shelfie.core.media.ReminderNotificationAvailability
+import com.shelfie.core.media.ReminderStateCoordinator
 import com.shelfie.core.media.reminderNotificationAvailability
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
@@ -33,6 +36,7 @@ class ReminderWorker @AssistedInject constructor(
     @Assisted context: Context,
     @Assisted params: WorkerParameters,
     private val dao: ScreenshotDao,
+    private val reminderStateCoordinator: ReminderStateCoordinator,
 ) : CoroutineWorker(context, params) {
 
     override suspend fun doWork(): Result {
@@ -44,40 +48,48 @@ class ReminderWorker @AssistedInject constructor(
         if (screenshotId <= 0 || expectedReminderAt <= 0) return Result.failure()
 
         var notificationManager: NotificationManager? = null
-        val outcome = deliverCurrentReminder(
-            verifyCurrent = {
-                dao.reminderMatches(screenshotId, expectedReminderAt)
-            },
-            notificationsAvailable = availability@{
-                val manager = applicationContext
-                    .getSystemService(NotificationManager::class.java)
-                    ?: return@availability false
-                notificationManager = manager
-                createReminderChannel(applicationContext, manager)
-                reminderNotificationAvailability(applicationContext) ==
-                    ReminderNotificationAvailability.AVAILABLE
-            },
-            notify = {
-                val manager = checkNotNull(notificationManager)
-                val launchIntent = applicationContext.packageManager
-                    .getLaunchIntentForPackage(applicationContext.packageName)
-                    ?.let { configureReminderLaunchIntent(it, screenshotId) }
-                    ?: error("No launch Activity for reminder")
-                val contentIntent = PendingIntent.getActivity(
-                    applicationContext,
-                    reminderNotificationId(screenshotId),
-                    launchIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-                )
-                manager.notify(
-                    reminderNotificationId(screenshotId),
-                    buildReminderNotification(applicationContext, contentIntent),
-                )
-            },
-            clearIfCurrent = {
-                dao.clearReminderIfMatches(screenshotId, expectedReminderAt)
-            },
-        )
+        val outcome = reminderStateCoordinator.withLock {
+            deliverCurrentReminder(
+                verifyCurrent = {
+                    dao.reminderMatches(screenshotId, expectedReminderAt)
+                },
+                notificationsAvailable = availability@{
+                    val manager = applicationContext
+                        .getSystemService(NotificationManager::class.java)
+                        ?: return@availability false
+                    notificationManager = manager
+                    createReminderChannel(applicationContext, manager)
+                    reminderNotificationAvailability(applicationContext) ==
+                        ReminderNotificationAvailability.AVAILABLE
+                },
+                notify = {
+                    val manager = checkNotNull(notificationManager)
+                    val launchIntent = applicationContext.packageManager
+                        .getLaunchIntentForPackage(applicationContext.packageName)
+                        ?.let {
+                            configureReminderLaunchIntent(
+                                intent = it,
+                                screenshotId = screenshotId,
+                                reminderToken = expectedReminderAt,
+                            )
+                        }
+                        ?: error("No launch Activity for reminder")
+                    val contentIntent = PendingIntent.getActivity(
+                        applicationContext,
+                        reminderNotificationId(screenshotId),
+                        launchIntent,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                    )
+                    manager.notify(
+                        reminderNotificationId(screenshotId),
+                        buildReminderNotification(applicationContext, contentIntent),
+                    )
+                },
+                clearIfCurrent = {
+                    dao.clearReminderIfMatches(screenshotId, expectedReminderAt)
+                },
+            )
+        }
 
         return when (outcome) {
             ReminderDeliveryOutcome.SUCCESS -> Result.success()
@@ -122,13 +134,19 @@ internal suspend fun deliverCurrentReminder(
     ReminderDeliveryOutcome.RETRY
 }
 
-/** Adds only the private routing id; notification copy remains screenshot-independent. */
-internal fun configureReminderLaunchIntent(intent: Intent, screenshotId: Long): Intent =
-    intent.apply {
-        addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
-        addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
-        putExtra(EXTRA_SCREENSHOT_ID, screenshotId)
-    }
+/** Adds only the private route identity; notification copy remains screenshot-independent. */
+internal fun configureReminderLaunchIntent(
+    intent: Intent,
+    screenshotId: Long,
+    reminderToken: Long,
+): Intent = intent.apply {
+    action = ACTION_OPEN_SCREENSHOT_REMINDER
+    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
+    addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+    putExtra(EXTRA_SCREENSHOT_ID, screenshotId)
+    putExtra(EXTRA_REMINDER_TOKEN, reminderToken)
+}
 
 /** Generic copy is intentionally independent of screenshot data. */
 internal data class ReminderNotificationContent(

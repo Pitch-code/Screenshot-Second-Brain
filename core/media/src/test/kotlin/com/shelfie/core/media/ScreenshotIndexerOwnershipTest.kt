@@ -58,6 +58,8 @@ class ScreenshotIndexerOwnershipTest {
     private lateinit var ruleStore: UserRuleStore
     private lateinit var ruleStoreScope: CoroutineScope
     private lateinit var ruleMutationCoordinator: RuleMutationCoordinator
+    private lateinit var reminderStateCoordinator: ReminderStateCoordinator
+    private lateinit var reminderScheduler: ReminderScheduler
 
     @Before
     fun setUp() {
@@ -75,6 +77,12 @@ class ScreenshotIndexerOwnershipTest {
             ),
         )
         ruleMutationCoordinator = RuleMutationCoordinator()
+        reminderStateCoordinator = ReminderStateCoordinator()
+        reminderScheduler = ReminderScheduler(
+            dao,
+            NoOpReminderWorkOperations,
+            reminderStateCoordinator,
+        )
     }
 
     @After
@@ -309,6 +317,8 @@ class ScreenshotIndexerOwnershipTest {
         recoveryBarrier = IndexRecoveryBarrier(dao),
         ruleStore = ruleStore,
         ruleMutationCoordinator = ruleMutationCoordinator,
+        reminderScheduler = reminderScheduler,
+        reminderStateCoordinator = reminderStateCoordinator,
     )
 
     private suspend fun insertFixture(
@@ -378,6 +388,13 @@ class ScreenshotIndexerOwnershipTest {
                 blockCount = 1,
             )
         }
+    }
+
+    private object NoOpReminderWorkOperations : ReminderWorkOperations {
+        override suspend fun enqueue(spec: ReminderScheduleSpec) = Unit
+        override suspend fun cancelGeneration(screenshotId: Long, targetEpochSeconds: Long) = Unit
+        override suspend fun cancelNotification(screenshotId: Long) = Unit
+        override suspend fun cancelAll(screenshotId: Long) = Unit
     }
 
     private object CatLabelEngine : ImageLabelEngine {
