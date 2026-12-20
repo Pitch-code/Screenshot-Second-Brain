@@ -54,10 +54,17 @@ class Migration5To6Test {
             )
         }
 
-        // Opening through Room runs MIGRATION_5_6 and validates the result against
-        // Room's compiler-generated latest schema. Once CI's generated 6.json is
-        // committed, this can additionally use runMigrationsAndValidate(…, 6, …)
-        // without anyone hand-authoring an identity hash.
+        // Run the exact production migration and validate every table/index/default
+        // against the compiler-generated, committed schema 6 JSON.
+        migrationHelper.runMigrationsAndValidate(
+            databaseName,
+            6,
+            true,
+            MIGRATION_5_6,
+        ).close()
+
+        // Open the validated file through the generated latest Room implementation,
+        // matching the production database path and proving the fields decode.
         val latest = Room.databaseBuilder(
             instrumentation.targetContext,
             ShelfieDatabase::class.java,
