@@ -179,9 +179,17 @@ either way.
   added, no table recreate, no data loss.
 
 **Phase 4 — Cleanup, widget and share target**
-- **Duplicate detection** via a 64-bit dHash perceptual hash, with near-duplicate
-  merging by Hamming distance so re-compressed copies are caught. The oldest of
-  each group is always kept and never offered for deletion.
+- **Duplicate detection** via a 64-bit dHash perceptual hash, with deterministic
+  connected-component merging by Hamming distance so transitive re-compressions
+  stay together. Dimension compatibility prevents clearly different shapes from
+  merging, and SHA-256 verifies exact copies only inside perceptual candidate
+  groups. Cleanup recommends a fully readable copy before applying sharpness,
+  resolution and size tie-breakers, and always leaves deletion to the user.
+  Near-hash work is capped at 250,000 combined hash-pair and aspect-cluster
+  comparisons per analysis; pathological libraries fall back to identical dHash
+  groups and Cleanup reports that suggestions may be missing. Exact verification
+  also caps members, per-file bytes and total bytes. Exhaustion leaves a group
+  conservatively labelled Similar, never Exact.
 - **Blur detection** via Laplacian variance. Both algorithms are pure functions in
   `:core:classify` with 15 tests; the Android side decodes at ~64px, so analysis
   is nearly free and runs during indexing.

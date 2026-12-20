@@ -3,6 +3,8 @@ package com.shelfie.core.media.di
 import com.shelfie.core.classify.EntityExtractor
 import com.shelfie.core.classify.ScreenshotClassifier
 import com.shelfie.core.media.AndroidMediaStoreRequestFactory
+import com.shelfie.core.media.ContentDigestService
+import com.shelfie.core.media.LocalSha256ContentDigestService
 import com.shelfie.core.media.MediaStoreRequestFactory
 import com.shelfie.core.media.PickerFileDeletionBoundary
 import com.shelfie.core.media.ThumbnailPickerFileDeletionBoundary
@@ -21,6 +23,12 @@ object MediaModule {
     @Singleton
     fun provideScreenshotClassifier(): ScreenshotClassifier =
         ScreenshotClassifier(extractor = EntityExtractor)
+
+    @Provides
+    @Singleton
+    fun provideContentDigestService(
+        service: LocalSha256ContentDigestService,
+    ): ContentDigestService = service
 
     @Provides
     @Singleton

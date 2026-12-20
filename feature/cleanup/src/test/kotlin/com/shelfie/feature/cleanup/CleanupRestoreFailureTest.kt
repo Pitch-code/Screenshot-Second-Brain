@@ -11,6 +11,8 @@ import com.shelfie.core.database.ShelfieDatabase
 import com.shelfie.core.database.dao.CONFIRMATION_STAGED_AT
 import com.shelfie.core.database.entity.ScreenshotEntity
 import com.shelfie.core.media.CleanupAnalyzer
+import com.shelfie.core.media.ContentDigestResult
+import com.shelfie.core.media.ContentDigestService
 import com.shelfie.core.media.MediaMutationCoordinator
 import com.shelfie.core.media.MediaStoreRequestFactory
 import com.shelfie.core.media.PickerFileDeletionBoundary
@@ -53,14 +55,6 @@ class CleanupRestoreFailureTest {
             .allowMainThreadQueries()
             .build()
         val dao = database.screenshotDao()
-        val deleter = ScreenshotDeleter(
-            dao = dao,
-            requestFactory = TestRequestFactory(context),
-            pickerFiles = PickerFileDeletionBoundary { PickerFileDeletionResult.DELETED },
-            mediaMutationCoordinator = MediaMutationCoordinator(),
-        )
-        viewModel = CleanupViewModel(CleanupAnalyzer(dao), deleter)
-
         runBlocking {
             screenshotId = dao.insertDiscovered(
                 ScreenshotEntity(
@@ -76,6 +70,20 @@ class CleanupRestoreFailureTest {
                 ),
             )
         }
+
+        val deleter = ScreenshotDeleter(
+            dao = dao,
+            requestFactory = TestRequestFactory(context),
+            pickerFiles = PickerFileDeletionBoundary { PickerFileDeletionResult.DELETED },
+            mediaMutationCoordinator = MediaMutationCoordinator(),
+        )
+        viewModel = CleanupViewModel(
+            CleanupAnalyzer(
+                dao,
+                ContentDigestService { _, _ -> ContentDigestResult.Unavailable() },
+            ),
+            deleter,
+        )
     }
 
     @After
@@ -87,10 +95,21 @@ class CleanupRestoreFailureTest {
     @Test
     fun `cancel restore failure keeps retry state until atomic restore succeeds`() =
         runTest(dispatcher) {
+            var attempts = 0
+            while (
+                viewModel.state.value.report.olderScreenshots.none { it.id == screenshotId } &&
+                attempts++ < 100
+            ) {
+                advanceUntilIdle()
+                Thread.sleep(10)
+            }
+            viewModel.onCategoryOpened(CleanupGroup.OLDER)
             viewModel.onToggleSelected(screenshotId)
+            assertThat(viewModel.state.value.selectedIds).containsExactly(screenshotId)
+
             var confirmationLaunched = false
             viewModel.onDeleteSelected { confirmationLaunched = true }
-            var attempts = 0
+            attempts = 0
             while (!confirmationLaunched && attempts++ < 100) {
                 advanceUntilIdle()
                 Thread.sleep(10)

@@ -43,12 +43,22 @@ class CleanupViewModel @Inject constructor(
         _state.update { it.copy(isLoading = true) }
         viewModelScope.launch {
             val report = analyzer.analyze()
-            _state.update { it.copy(report = report, isLoading = false) }
+            _state.update { current ->
+                val updated = current.copy(report = report, isLoading = false)
+                val selectableIds = updated.openGroup
+                    ?.let(updated::itemsFor)
+                    .orEmpty()
+                    .mapTo(mutableSetOf(), Screenshot::id)
+                updated.copy(selectedIds = updated.selectedIds.intersect(selectableIds))
+            }
         }
     }
 
     fun onCategoryOpened(group: CleanupGroup) {
-        _state.update { it.copy(openGroup = group) }
+        // Duplicate recommendations are never deletion instructions. Starting every
+        // review empty guarantees that near duplicates are not preselected and that
+        // exact copies still require an explicit user choice before confirmation.
+        _state.update { it.copy(openGroup = group, selectedIds = emptySet()) }
     }
 
     fun onCategoryClosed() {
@@ -57,14 +67,54 @@ class CleanupViewModel @Inject constructor(
 
     fun onToggleSelected(id: Long) {
         _state.update { current ->
+            val selectableIds = current.openGroup
+                ?.let(current::itemsFor)
+                .orEmpty()
+                .mapTo(mutableSetOf(), Screenshot::id)
+            if (id !in selectableIds) return@update current
+
             val selected = current.selectedIds.toMutableSet()
             if (!selected.add(id)) selected.remove(id)
             current.copy(selectedIds = selected)
         }
     }
 
-    fun onSelectAll(ids: List<Long>) {
-        _state.update { it.copy(selectedIds = ids.toSet()) }
+    /** Selects only the current category's deletable members, never a keeper. */
+    fun onSelectAll() {
+        _state.update { current ->
+            val selected = current.openGroup
+                ?.let(current::itemsFor)
+                .orEmpty()
+                .mapTo(mutableSetOf(), Screenshot::id)
+            current.copy(selectedIds = selected)
+        }
+    }
+
+    /**
+     * Changes the retained member without turning the previous keeper into an
+     * implicit deletion. Both keepers are removed from the current selection.
+     */
+    fun onDuplicateKeeperChanged(groupId: Long, memberId: Long) {
+        _state.update { current ->
+            if (current.openGroup != CleanupGroup.DUPLICATES) return@update current
+            val group = current.report.duplicateGroups.firstOrNull { it.id == groupId }
+                ?: return@update current
+            if (group.allMembers.none { it.id == memberId } || group.keep.id == memberId) {
+                return@update current
+            }
+
+            val updatedReport = current.report.keeping(groupId, memberId)
+            val removableIds = updatedReport.duplicateGroups
+                .flatMap { it.removable }
+                .mapTo(mutableSetOf(), Screenshot::id)
+            current.copy(
+                report = updatedReport,
+                selectedIds = current.selectedIds
+                    .minus(memberId)
+                    .minus(group.keep.id)
+                    .intersect(removableIds),
+            )
+        }
     }
 
     fun onClearSelection() {
@@ -80,7 +130,12 @@ class CleanupViewModel @Inject constructor(
      * files remain on disk and only their Shelfie rows are hidden.
      */
     fun onDeleteSelected(onConfirmationRequired: (IntentSender) -> Unit) {
-        val ids = _state.value.selectedIds.toList()
+        val current = _state.value
+        val selectableIds = current.openGroup
+            ?.let(current::itemsFor)
+            .orEmpty()
+            .mapTo(mutableSetOf(), Screenshot::id)
+        val ids = current.selectedIds.filter { it in selectableIds }
         if (ids.isEmpty()) return
 
         viewModelScope.launch {
@@ -345,7 +400,7 @@ class CleanupViewModel @Inject constructor(
     }
 }
 
-enum class CleanupGroup { DUPLICATES, BLURRY, OLD }
+enum class CleanupGroup { DUPLICATES, BLURRY, OLDER }
 
 data class CleanupUiState(
     val report: CleanupReport = CleanupReport(),
@@ -356,10 +411,10 @@ data class CleanupUiState(
     val restoreRetryAvailable: Boolean = false,
     val lastMessage: UiMessage? = null,
 ) {
-    /** Items in the currently open group, excluding any marked to keep. */
+    /** Items in the currently open group, excluding duplicate members marked to keep. */
     fun itemsFor(group: CleanupGroup): List<Screenshot> = when (group) {
         CleanupGroup.DUPLICATES -> report.duplicateGroups.flatMap { it.removable }
         CleanupGroup.BLURRY -> report.blurry
-        CleanupGroup.OLD -> report.oldAndUnopened
+        CleanupGroup.OLDER -> report.olderScreenshots
     }
 }

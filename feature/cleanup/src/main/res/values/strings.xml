@@ -7,23 +7,46 @@
     <string name="cleanup_freeable">could be freed up</string>
     <string name="cleanup_identified_size">identified for cleanup</string>
     <string name="cleanup_no_delete_warning">On this version of Android, Shelfie can permanently delete picker-owned copies. Other files can only be removed from Shelfie and will keep using device storage.</string>
+    <string name="cleanup_similar_analysis_limited">Similar-image analysis was limited. Some duplicate suggestions may be missing.</string>
+    <string name="cleanup_exact_verification_limited">Some groups could not be checked fully byte for byte and are shown as similar.</string>
 
     <string name="cleanup_duplicates_title">Duplicates</string>
     <plurals name="cleanup_duplicates_count">
         <item quantity="one">%d extra copy</item>
         <item quantity="other">%d extra copies</item>
     </plurals>
-    <string name="cleanup_duplicates_detail">One copy of each is always kept.</string>
+    <string name="cleanup_duplicates_detail">Review exact copies and visually similar screenshots.</string>
+    <string name="cleanup_duplicates_partial_results">Similarity check incomplete; showing partial results</string>
+    <string name="cleanup_exact_copies">Exact copies</string>
+    <string name="cleanup_exact_copies_detail">File contents match. Nothing is deleted until you select it and confirm.</string>
+    <string name="cleanup_similar_screenshots">Similar screenshots</string>
+    <string name="cleanup_similar_screenshots_detail">Review carefully. Similar screenshots are never selected automatically.</string>
+    <string name="cleanup_currently_kept">Currently kept</string>
+    <string name="cleanup_keep_this">Keep this</string>
+    <string name="cleanup_select_for_deletion">Select to delete</string>
+    <string name="cleanup_dimensions">%1$d × %2$d</string>
+    <string name="cleanup_unnamed_screenshot">Unnamed screenshot</string>
+    <string name="cleanup_duplicate_member_identity">%1$s, image %2$d of %3$d</string>
+    <string name="cleanup_preview_thumbnail_description">Preview thumbnail for %1$s</string>
+    <string name="cleanup_preview_action">Open full-size preview for %1$s</string>
+    <string name="cleanup_select_named_for_deletion">Select %1$s to delete</string>
+    <string name="cleanup_keep_named">Keep %1$s</string>
+    <string name="cleanup_close_preview_named">Close preview of %1$s</string>
+    <string name="cleanup_full_size_preview_description">Full-size preview of %1$s</string>
 
     <string name="cleanup_blurry_title">Blurry or unreadable</string>
     <string name="cleanup_blurry_detail">No readable text was found in these.</string>
 
-    <string name="cleanup_old_title">Older than 6 months</string>
-    <string name="cleanup_old_detail">Still searchable until you delete them.</string>
+    <string name="cleanup_older_title">Older screenshots</string>
+    <string name="cleanup_older_detail">Added more than 6 months ago. Still searchable until you delete them.</string>
 
     <plurals name="cleanup_screenshot_count">
         <item quantity="one">%d screenshot</item>
         <item quantity="other">%d screenshots</item>
+    </plurals>
+    <plurals name="cleanup_total_candidate_count">
+        <item quantity="one">%d screenshot across all cleanup groups</item>
+        <item quantity="other">%d unique screenshots across all cleanup groups</item>
     </plurals>
     <string name="cleanup_subtitle_format">%1$s · %2$s</string>
 
