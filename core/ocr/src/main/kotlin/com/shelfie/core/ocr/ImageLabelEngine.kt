@@ -1,6 +1,7 @@
 package com.shelfie.core.ocr
 
 import android.graphics.Bitmap
+import com.shelfie.core.model.ImageLabelEvidence
 
 /**
  * Labels the visual content of a caller-owned [Bitmap].
@@ -10,6 +11,6 @@ import android.graphics.Bitmap
  * the indexing pipeline's decode.
  */
 interface ImageLabelEngine {
-    /** Detected labels, highest-confidence first. Empty on any failure. */
-    suspend fun label(bitmap: Bitmap): List<String>
+    /** Detected model evidence, highest-confidence first. Empty on any failure. */
+    suspend fun label(bitmap: Bitmap): List<ImageLabelEvidence>
 }

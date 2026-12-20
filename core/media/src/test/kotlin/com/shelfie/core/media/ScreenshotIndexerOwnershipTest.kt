@@ -12,6 +12,7 @@ import com.shelfie.core.database.dao.ScreenshotDao
 import com.shelfie.core.database.entity.ScreenshotEntity
 import com.shelfie.core.datastore.UserRuleStore
 import com.shelfie.core.model.CategorySource
+import com.shelfie.core.model.ImageLabelEvidence
 import com.shelfie.core.model.IndexState
 import com.shelfie.core.model.ScreenshotAction
 import com.shelfie.core.model.ScreenshotCategory
@@ -133,9 +134,43 @@ class ScreenshotIndexerOwnershipTest {
         val saved = dao.byIds(listOf(entity.id)).single()
         assertThat(saved.category).isEqualTo(ScreenshotCategory.PETS_ANIMALS)
         assertThat(saved.categorySource).isEqualTo(CategorySource.AUTOMATIC_VISUAL)
-        assertThat(saved.categoryConfidence).isEqualTo(0.5f)
-        assertThat(saved.categoryScore).isEqualTo(0f)
-        assertThat(saved.categoryMargin).isEqualTo(0f)
+        assertThat(saved.categoryConfidence).isWithin(0.0001f).of(0.81f)
+        assertThat(saved.categoryScore).isWithin(0.0001f).of(0.90f)
+        assertThat(saved.categoryMargin).isWithin(0.0001f).of(0.90f)
+    }
+
+    @Test
+    fun `manual not sorted row remains protected from visual fallback`() = runTest {
+        val indexer = indexer(
+            recognizer = RecordingRecognizer(text = ""),
+            imageLabelEngine = CatLabelEngine,
+        )
+        val entity = insertFixture(
+            category = ScreenshotCategory.NOT_SORTED,
+            categorySource = CategorySource.MANUAL,
+        )
+
+        assertThat(indexer.index(entity)).isEqualTo(IndexOutcome.Indexed)
+
+        val saved = dao.byIds(listOf(entity.id)).single()
+        assertThat(saved.category).isEqualTo(ScreenshotCategory.NOT_SORTED)
+        assertThat(saved.categorySource).isEqualTo(CategorySource.MANUAL)
+        assertThat(saved.categoryConfidence).isEqualTo(1f)
+    }
+
+    @Test
+    fun `text at visual fallback limit remains on the text path`() = runTest {
+        val indexer = indexer(
+            recognizer = RecordingRecognizer(text = "abcdefghijklmnop"),
+            imageLabelEngine = CatLabelEngine,
+        )
+        val entity = insertFixture()
+
+        assertThat(indexer.index(entity)).isEqualTo(IndexOutcome.Indexed)
+
+        val saved = dao.byIds(listOf(entity.id)).single()
+        assertThat(saved.category).isEqualTo(ScreenshotCategory.NOT_SORTED)
+        assertThat(saved.categorySource).isEqualTo(CategorySource.UNSORTED)
     }
 
     @Test
@@ -282,10 +317,12 @@ class ScreenshotIndexerOwnershipTest {
     }
 
     private object CatLabelEngine : ImageLabelEngine {
-        override suspend fun label(bitmap: Bitmap): List<String> = listOf("cat")
+        override suspend fun label(bitmap: Bitmap): List<ImageLabelEvidence> = listOf(
+            ImageLabelEvidence(text = "cat", index = 8, confidence = 0.90f),
+        )
     }
 
     private object EmptyLabelEngine : ImageLabelEngine {
-        override suspend fun label(bitmap: Bitmap): List<String> = emptyList()
+        override suspend fun label(bitmap: Bitmap): List<ImageLabelEvidence> = emptyList()
     }
 }
