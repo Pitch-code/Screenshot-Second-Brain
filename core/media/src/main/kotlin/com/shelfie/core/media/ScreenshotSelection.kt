@@ -29,6 +29,7 @@ import kotlinx.coroutines.launch
 class ScreenshotSelection(
     private val repository: ScreenshotRepository,
     private val deleter: ScreenshotDeleter,
+    private val imageSharer: ScreenshotImageSharer,
     private val scope: CoroutineScope,
 ) {
 
@@ -137,6 +138,12 @@ class ScreenshotSelection(
 
     /** False on Android 10 and below, where the file itself cannot be removed. */
     fun canDeleteFiles(): Boolean = deleter.canDeleteFiles()
+
+    // ------------------------------------------------------------------- sharing
+
+    /** Builds a read-only Sharesheet payload for the current selection. */
+    suspend fun prepareImageShare(): ImageSharePreparation =
+        imageSharer.prepare(selectedIds.value)
 
     // ------------------------------------------------------------------ moving
 

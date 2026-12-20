@@ -19,6 +19,7 @@ import com.shelfie.core.media.IndexingQuota
 import com.shelfie.core.media.QuotaState
 import com.shelfie.core.media.RescanResult
 import com.shelfie.core.media.ScreenshotDeleter
+import com.shelfie.core.media.ScreenshotImageSharer
 import com.shelfie.core.media.ScreenshotRepository
 import com.shelfie.core.media.ScreenshotSelection
 import com.shelfie.core.model.Folder
@@ -67,6 +68,7 @@ class ShelfViewModel @Inject constructor(
     private val quota: IndexingQuota,
     private val billing: ShelfieBilling,
     private val deleter: ScreenshotDeleter,
+    private val imageSharer: ScreenshotImageSharer,
 ) : ViewModel() {
 
     private val statusDismissed = MutableStateFlow(false)
@@ -344,7 +346,7 @@ class ShelfViewModel @Inject constructor(
      * apart — which they had, leaving selection working on one screen and absent on
      * the other.
      */
-    val selection = ScreenshotSelection(repository, deleter, viewModelScope)
+    val selection = ScreenshotSelection(repository, deleter, imageSharer, viewModelScope)
 
     /** Resolves the folder badge for a tile, if the screenshot is filed. */
     fun folderFor(screenshot: Screenshot): Folder? =

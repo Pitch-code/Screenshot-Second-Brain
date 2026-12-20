@@ -24,11 +24,12 @@ enum class PickerFileDeletionResult {
 
 class ThumbnailPickerFileDeletionBoundary(
     private val thumbnailStore: ThumbnailStore,
+    private val originalStore: PickerOriginalStore? = null,
 ) : PickerFileDeletionBoundary {
-    override fun delete(mediaStoreId: Long): PickerFileDeletionResult =
-        if (thumbnailStore.delete(mediaStoreId.toString())) {
-            PickerFileDeletionResult.DELETED
-        } else {
-            PickerFileDeletionResult.RETAINED
-        }
+    override fun delete(mediaStoreId: Long): PickerFileDeletionResult {
+        val key = mediaStoreId.toString()
+        if (!thumbnailStore.delete(key)) return PickerFileDeletionResult.RETAINED
+        if (originalStore?.delete(key) == false) return PickerFileDeletionResult.RETAINED
+        return PickerFileDeletionResult.DELETED
+    }
 }

@@ -61,11 +61,14 @@ class BitmapDecoderBoundsTest {
     }
 
     @Test
-    fun `readBounds returns dimensions for a real image`() {
-        // The core regression: this returned null for every image.
+    fun `readBounds returns dimensions and decoder MIME for a real image`() {
         val bounds = decoder.readBounds(pngUri)
+        val info = decoder.readImageInfo(pngUri)
 
         assertThat(bounds).isEqualTo(PNG_WIDTH to PNG_HEIGHT)
+        assertThat(info?.width).isEqualTo(PNG_WIDTH)
+        assertThat(info?.height).isEqualTo(PNG_HEIGHT)
+        assertThat(info?.mimeType).isEqualTo("image/png")
     }
 
     @Test

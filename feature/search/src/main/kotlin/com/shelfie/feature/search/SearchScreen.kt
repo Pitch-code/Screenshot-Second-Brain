@@ -1,5 +1,6 @@
 package com.shelfie.feature.search
 
+import android.content.ActivityNotFoundException
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
@@ -96,6 +97,7 @@ import com.shelfie.core.designsystem.component.HighlightedText
 import com.shelfie.core.designsystem.component.ScreenshotTile
 import com.shelfie.core.designsystem.component.ShelfChip
 import com.shelfie.core.designsystem.component.resolve
+import com.shelfie.core.media.ImageSharePreparation
 import com.shelfie.core.model.IndexState
 import com.shelfie.core.model.Screenshot
 import com.shelfie.core.model.ScreenshotAction
@@ -470,6 +472,38 @@ fun SearchScreen(
                     SelectionBar(
                         count = selectedIds.size,
                         onClear = viewModel.selection::clear,
+                        onShare = {
+                            scope.launch {
+                                when (val share = viewModel.selection.prepareImageShare()) {
+                                    is ImageSharePreparation.Ready -> try {
+                                        context.startActivity(share.chooserIntent)
+                                        viewModel.selection.clear()
+                                        if (share.failures.isNotEmpty()) {
+                                            snackbarHostState.showSnackbar(
+                                                resources.getQuantityString(
+                                                    R.plurals.find_share_skipped,
+                                                    share.failures.size,
+                                                    share.failures.size,
+                                                ),
+                                            )
+                                        }
+                                    } catch (_: ActivityNotFoundException) {
+                                        snackbarHostState.showSnackbar(
+                                            resources.getString(R.string.find_share_failed),
+                                        )
+                                    } catch (_: SecurityException) {
+                                        snackbarHostState.showSnackbar(
+                                            resources.getString(R.string.find_share_failed),
+                                        )
+                                    }
+
+                                    is ImageSharePreparation.NothingShareable ->
+                                        snackbarHostState.showSnackbar(
+                                            resources.getString(R.string.find_share_none),
+                                        )
+                                }
+                            }
+                        },
                         onMove = { showMoveDialog = true },
                         onDelete = {
                             viewModel.selection.delete { sender ->

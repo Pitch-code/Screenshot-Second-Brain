@@ -66,16 +66,17 @@ WHAT IT DOES
 
 YOUR SCREENSHOTS STAY ON YOUR PHONE
 
-Text recognition runs entirely on your device. Your screenshots, and the text found
-inside them, are never uploaded, never shared, and never visible to anyone but you.
+Text recognition runs entirely on your device. Shelfie never uploads your screenshots
+or the text inside them. When you deliberately choose Share, Android hands only the
+selected original images to the app you choose.
 
 There is no account and no sign-up. Shelfie does not even have permission to use the
-internet — you can check that yourself in App permissions — so it cannot send
-anything anywhere, even if it wanted to.
+internet — you can check that yourself in App permissions — so it cannot upload your
+library.
 
 That matters more here than in most apps. Screenshots hold OTPs, bank messages,
-tickets and ID documents. That is exactly the material that should never leave your
-phone.
+tickets and ID documents. That is exactly the material that should stay private unless
+you explicitly select an image and choose a receiving app.
 
 
 BUILT TO BE FAST ON ORDINARY PHONES
@@ -121,17 +122,17 @@ none of them.
 
 **Photos and videos → do not tick.**
 
-Play's definition of "collect" is transmitting data off the device, or sharing it with
-a third party. Shelfie reads your images entirely on-device and transmits nothing, so
-there is no collection to declare. Ticking it would state that images are sent
-somewhere, which is false and would trigger questions you cannot answer truthfully.
+Play's definition excludes transfers initiated by a specific user action where sharing
+is reasonably expected. Shelfie reads images on-device and only hands selected originals
+to Android Sharesheet after the user taps Share, so there is no automatic collection to
+declare. Ticking Photos and videos would incorrectly imply that Shelfie uploads images.
 
 ### The deletion question
 
-Answer **No**, and if asked to elaborate: there is no server-side copy to delete,
-because nothing is ever transmitted. Users can delete everything locally by clearing
-app storage or uninstalling, and Settings offers a full data export. That is the
-honest answer and reviewers accept it.
+Answer **No**, and if asked to elaborate: Shelfie has no server-side copy to delete.
+User-directed Sharesheet targets are chosen by the user and operate under their own
+terms. Users can delete everything locally by clearing app storage or uninstalling, and
+Settings offers a full data export.
 
 ### If ads are ever added
 

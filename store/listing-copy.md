@@ -24,9 +24,10 @@ makes it searchable — so the receipt, the OTP, the wifi password, the ticket, 
 recipe you saved months ago is one search away.
 
 And it's private in a way you can actually check: Shelfie ships with no internet
-permission at all. Not restricted — absent. Android won't let it open a network
-connection, so your screenshots physically cannot be uploaded anywhere. No account,
-no ads. The code is public, so you don't have to take our word for it.
+permission at all. Not restricted — absent. Android won't let Shelfie open a network
+connection, so Shelfie cannot upload your screenshot library. When you deliberately
+choose Share, Android hands only the selected originals to the app you choose. No
+account, no ads. The code is public, so you don't have to take our word for it.
 
 
 FIND ANYTHING IN SECONDS
@@ -53,6 +54,7 @@ Not just a picture. Shelfie pulls out what matters and offers the action:
 - Add a booking date to your calendar
 - Call a number from a screenshot
 - Copy any text you can see
+- Share one or several original screenshots through Android Sharesheet
 
 
 CLEAR OUT THE CLUTTER
@@ -78,8 +80,9 @@ Shelfie ships without Android's internet permission. Not restricted, not
 optional — the permission is simply not in the app, so the operating system will
 not let it open a network connection at all.
 
-That means your screenshots physically cannot be uploaded anywhere. There is no
-server to send them to, and no way to reach one.
+That means Shelfie cannot upload your screenshots. There is no Shelfie server to
+send them to, and no way for Shelfie to reach one. Sharing happens only when you
+select images and choose another app through Android Sharesheet.
 
 No account. No sign-up. No email required. Nothing to leak.
 
@@ -148,7 +151,7 @@ deceptive-behaviour risk.
 Brand Deep `#12122A` background. Shelf icon left in amber `#FFD24A`. Right side, two lines of large white type:
 
 > **Find any screenshot.**
-> **Nothing leaves your phone.**
+> **No automatic uploads.**
 
 Keep all content away from the outer 80px — Play crops this asset on some surfaces.
 

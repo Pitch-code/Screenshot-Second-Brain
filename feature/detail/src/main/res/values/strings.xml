@@ -74,5 +74,12 @@
     <string name="viewer_close">Close</string>
     <string name="viewer_details">Details</string>
     <string name="viewer_move">Move</string>
+    <string name="viewer_share_image">Share original image</string>
+    <string name="viewer_share_none">The original image is unavailable. Re-add older Limited Mode images to keep their original bytes.</string>
+    <string name="viewer_share_failed">Android could not open the Sharesheet.</string>
+    <plurals name="viewer_share_skipped">
+        <item quantity="one">%d original image was unavailable.</item>
+        <item quantity="other">%d original images were unavailable.</item>
+    </plurals>
     <string name="viewer_copied">Text copied</string>
 </resources>

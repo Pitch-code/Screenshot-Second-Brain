@@ -3,11 +3,12 @@ package com.shelfie.core.media
 import android.content.ContentResolver
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.webkit.MimeTypeMap
+import androidx.core.net.toUri
 import com.shelfie.core.database.dao.ScreenshotDao
 import com.shelfie.core.database.entity.ScreenshotEntity
 import com.shelfie.core.model.ScreenshotSource
 import com.shelfie.core.ocr.BitmapDecoder
-import com.shelfie.core.ocr.ThumbnailStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -16,72 +17,59 @@ import javax.inject.Singleton
 import kotlin.math.absoluteValue
 
 /**
- * Imports images chosen through the system photo picker.
+ * Imports images chosen through Photo Picker or sent to Shelfie through Android sharing.
  *
- * This is the Limited Mode path, which Google Play's Photo and Video Permissions
- * policy requires: an app that asks for broad media access must still be useful
- * when the user declines. Everything downstream — search, categories, actions —
- * works identically on picker-imported screenshots.
- *
- * Each image is copied locally before indexing, because picker grants are
- * temporary and cannot be persisted.
+ * Each accepted URI is copied byte-for-byte into bounded private storage before its
+ * temporary grant can disappear. The exact bytes support offline indexing and explicit
+ * outbound sharing without ever requesting network access.
  */
 @Singleton
 class PickerImporter @Inject constructor(
     private val dao: ScreenshotDao,
     private val contentResolver: ContentResolver,
-    private val thumbnailStore: ThumbnailStore,
+    private val originalStore: PickerOriginalStore,
     private val bitmapDecoder: BitmapDecoder,
     private val indexCoordinator: IndexCoordinator,
     private val mediaMutationCoordinator: MediaMutationCoordinator,
 ) {
 
-    /**
-     * Imports and indexes [uris]. Returns how many were successfully added.
-     *
-     * Copies are created sequentially and only their small database entities are
-     * retained. The coordinator then indexes the batch sequentially under its queue
-     * lock. Ordinary classifications share one rule snapshot; tentative rule-owned
-     * results perform a final guarded read before committing.
-     */
+    /** Imports at most [MAX_IMPORT_IMAGES] and returns the number committed to Room. */
     suspend fun import(uris: List<Uri>): Int = withContext(Dispatchers.IO) {
-        if (uris.isEmpty()) return@withContext 0
+        val requested = uris.distinct().take(MAX_IMPORT_IMAGES)
+        if (requested.isEmpty()) return@withContext 0
 
         mediaMutationCoordinator.withMutationLock {
             var imported = 0
             indexCoordinator.prepareAndIndexCandidates(prepare = {
                 val candidates = mutableListOf<ScreenshotEntity>()
 
-                // The media-mutation lock is outside the indexing lock. It covers
-                // replacing the local copy, reactivating/inserting its row, and the
-                // complete candidate pass. Expiry therefore observes either the old
-                // deleted item or the fully re-imported item, never an in-between mix.
-                for (uri in uris) {
-                    val entity = buildEntity(uri) ?: continue
-
-                    val rowId = try {
-                        dao.insertDiscovered(entity)
+                // The media-mutation lock covers staging the exact file, committing
+                // its Room row, and indexing. Expiry therefore sees the old complete
+                // item or the new complete item, never a partially replaced pair.
+                for (uri in requested) {
+                    val prepared = prepareImport(uri) ?: continue
+                    val candidate = try {
+                        val rowId = dao.insertDiscovered(prepared.entity)
+                        if (rowId > 0L) {
+                            prepared.entity.copy(id = rowId)
+                        } else {
+                            // Re-picking explicitly replaces the private bytes while
+                            // retaining folder/category ownership in the existing row.
+                            dao.reactivatePicker(prepared.entity)
+                        }
                     } catch (error: CancellationException) {
+                        prepared.original.rollback()
                         throw error
                     } catch (_: Throwable) {
+                        prepared.original.rollback()
+                        null
+                    }
+
+                    if (candidate == null) {
+                        prepared.original.rollback()
                         continue
                     }
-
-                    val candidate = if (rowId > 0L) {
-                        entity.copy(id = rowId)
-                    } else {
-                        // Re-picking is an explicit request to use these bytes again.
-                        // Reactivation restores visibility/retries, clears stale FTS,
-                        // and returns the retained category ownership from Room.
-                        try {
-                            dao.reactivatePicker(entity) ?: continue
-                        } catch (error: CancellationException) {
-                            throw error
-                        } catch (_: Throwable) {
-                            continue
-                        }
-                    }
-
+                    prepared.original.commit()
                     candidates += candidate
                     imported++
                 }
@@ -91,37 +79,77 @@ class PickerImporter @Inject constructor(
         }
     }
 
-    private suspend fun buildEntity(uri: Uri): ScreenshotEntity? {
-        // Picker URIs are opaque, so derive a stable key from the URI itself.
-        val key = stableKey(uri)
+    private suspend fun prepareImport(uri: Uri): PreparedImport? {
+        var pending: PickerOriginalStore.PendingOriginal? = null
+        try {
+            // Picker URIs are opaque, so retain the existing deterministic local key.
+            val key = stableKey(uri)
+            val (queriedName, _) = queryNameAndSize(uri)
+            val displayName = queriedName?.takeIf(String::isNotBlank) ?: "Picked image"
+            val sourceInfo = bitmapDecoder.readImageInfo(uri) ?: return null
+            val decoderType = sourceInfo.mimeType ?: return null
+            val storedName = storedDisplayName(
+                displayName = displayName,
+                decoderType = decoderType,
+            ) ?: return null
+            val retainedPath = dao.idForMediaStoreId(key.toLong())
+                ?.let { id -> dao.entityById(id)?.uri }
+            val staged = originalStore.stage(
+                key = key,
+                uri = uri,
+                displayName = storedName,
+                retainedPath = retainedPath,
+            ) ?: return null
+            pending = staged
 
-        val localPath = thumbnailStore.save(key, uri) ?: return null
-        val bounds = bitmapDecoder.readBounds(uri)
-        val (name, size) = queryNameAndSize(uri)
-
-        return ScreenshotEntity(
-            mediaStoreId = key.toLong(),
-            // Point at the durable copy: the picker grant will not outlive this
-            // process, so storing the original URI as the display source would
-            // leave a blank tile after the next launch.
-            uri = localPath,
-            displayName = name ?: "Picked image",
-            relativePath = "",
-            dateAdded = System.currentTimeMillis() / 1000,
-            sizeBytes = size ?: 0L,
-            width = bounds?.first ?: 0,
-            height = bounds?.second ?: 0,
-            source = ScreenshotSource.PICKER,
-            localThumbnailPath = localPath,
-        )
+            val copiedInfo = bitmapDecoder.readImageInfo(staged.absolutePath.toUri())
+            if (copiedInfo == null) {
+                staged.rollback()
+                return null
+            }
+            if (copiedInfo.mimeType != decoderType) {
+                staged.rollback()
+                return null
+            }
+            return PreparedImport(
+                entity = ScreenshotEntity(
+                    mediaStoreId = key.toLong(),
+                    uri = staged.absolutePath,
+                    displayName = displayName,
+                    relativePath = "",
+                    dateAdded = System.currentTimeMillis() / 1000,
+                    sizeBytes = staged.bytesCopied,
+                    width = copiedInfo.width,
+                    height = copiedInfo.height,
+                    source = ScreenshotSource.PICKER,
+                    localThumbnailPath = staged.absolutePath,
+                ),
+                original = staged,
+            )
+        } catch (error: CancellationException) {
+            pending?.rollback()
+            throw error
+        } catch (_: Throwable) {
+            pending?.rollback()
+            return null
+        }
     }
 
-    /**
-     * A stable positive id derived from the URI, so re-picking the same image
-     * updates its row instead of creating a duplicate.
-     *
-     * Negated to keep picker ids clearly separate from real MediaStore ids.
-     */
+    private fun storedDisplayName(
+        displayName: String,
+        decoderType: String,
+    ): String? {
+        val extension = displayName.substringAfterLast('.', "").lowercase()
+        val extensionMime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension)
+        if (extensionMime == decoderType) return displayName
+
+        val confirmedExtension = MimeTypeMap.getSingleton()
+            .getExtensionFromMimeType(decoderType)
+            ?.takeIf(String::isNotBlank)
+            ?: return null
+        return "$displayName.$confirmedExtension"
+    }
+
     private fun stableKey(uri: Uri): String =
         "-${uri.toString().hashCode().toLong().absoluteValue}"
 
@@ -131,7 +159,6 @@ class PickerImporter @Inject constructor(
 
             val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
             val sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE)
-
             val name = if (nameIndex >= 0 && !cursor.isNull(nameIndex)) {
                 cursor.getString(nameIndex)
             } else {
@@ -145,4 +172,13 @@ class PickerImporter @Inject constructor(
             name to size
         } ?: (null to null)
     }.getOrDefault(null to null)
+
+    private data class PreparedImport(
+        val entity: ScreenshotEntity,
+        val original: PickerOriginalStore.PendingOriginal,
+    )
+
+    companion object {
+        const val MAX_IMPORT_IMAGES = 100
+    }
 }

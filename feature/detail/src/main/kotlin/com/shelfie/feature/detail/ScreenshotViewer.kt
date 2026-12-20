@@ -1,5 +1,6 @@
 package com.shelfie.feature.detail
 
+import android.content.ActivityNotFoundException
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -21,6 +22,7 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -64,6 +66,7 @@ import com.shelfie.core.designsystem.action.ActionResult
 import com.shelfie.core.designsystem.action.ScreenshotActionLauncher
 import com.shelfie.core.designsystem.component.icon
 import com.shelfie.core.designsystem.component.labelRes
+import com.shelfie.core.media.ImageSharePreparation
 import com.shelfie.core.model.ScreenshotAction
 import com.shelfie.core.designsystem.component.FolderCreateDialog
 import kotlinx.coroutines.launch
@@ -158,6 +161,8 @@ fun ScreenshotViewer(
     var showFolderCreate by remember { mutableStateOf(false) }
 
     val copiedMessage = stringResource(R.string.viewer_copied)
+    val shareFailedMessage = stringResource(R.string.viewer_share_failed)
+    val shareNoneMessage = stringResource(R.string.viewer_share_none)
 
     BackHandler(onBack = onDismiss)
 
@@ -233,6 +238,40 @@ fun ScreenshotViewer(
                         }
 
                         Box(modifier = Modifier.weight(1f))
+
+                        IconButton(
+                            onClick = {
+                                scope.launch {
+                                    when (val share = viewModel.prepareImageShare(screenshotId)) {
+                                        is ImageSharePreparation.Ready -> try {
+                                            context.startActivity(share.chooserIntent)
+                                            if (share.failures.isNotEmpty()) {
+                                                snackbarHostState.showSnackbar(
+                                                    context.resources.getQuantityString(
+                                                        R.plurals.viewer_share_skipped,
+                                                        share.failures.size,
+                                                        share.failures.size,
+                                                    ),
+                                                )
+                                            }
+                                        } catch (_: ActivityNotFoundException) {
+                                            snackbarHostState.showSnackbar(shareFailedMessage)
+                                        } catch (_: SecurityException) {
+                                            snackbarHostState.showSnackbar(shareFailedMessage)
+                                        }
+
+                                        is ImageSharePreparation.NothingShareable ->
+                                            snackbarHostState.showSnackbar(shareNoneMessage)
+                                    }
+                                }
+                            },
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Share,
+                                contentDescription = stringResource(R.string.viewer_share_image),
+                                tint = Color.White,
+                            )
+                        }
 
                         // The screenshot's own action — open the link, copy the OTP,
                         // dial the number, add to calendar — surfaced here rather than

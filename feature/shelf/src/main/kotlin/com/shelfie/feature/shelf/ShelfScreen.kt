@@ -1,5 +1,6 @@
 package com.shelfie.feature.shelf
 
+import android.content.ActivityNotFoundException
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
@@ -68,6 +69,7 @@ import com.shelfie.core.designsystem.component.IndexStatusStrip
 import com.shelfie.core.designsystem.component.LimitedModeBanner
 import com.shelfie.core.designsystem.component.ScreenshotTile
 import com.shelfie.core.designsystem.component.SortMenuButton
+import com.shelfie.core.media.ImageSharePreparation
 import com.shelfie.core.media.RescanResult
 import com.shelfie.core.model.Folder
 import com.shelfie.core.model.Screenshot
@@ -98,6 +100,8 @@ fun ShelfScreen(
     val copiedLabel = stringResource(com.shelfie.core.designsystem.R.string.copied)
     val nothingToCopyLabel =
         stringResource(com.shelfie.core.designsystem.R.string.nothing_to_copy)
+    val shareFailedMessage = stringResource(R.string.shelf_share_failed)
+    val shareNoneMessage = stringResource(R.string.shelf_share_none)
     val scope = rememberCoroutineScope()
 
     val pickerLauncher = rememberLauncherForActivityResult(
@@ -330,6 +334,32 @@ fun ShelfScreen(
                 SelectionBar(
                     count = selection.size,
                     onClear = viewModel.selection::clear,
+                    onShare = {
+                        scope.launch {
+                            when (val share = viewModel.selection.prepareImageShare()) {
+                                is ImageSharePreparation.Ready -> try {
+                                    context.startActivity(share.chooserIntent)
+                                    viewModel.selection.clear()
+                                    if (share.failures.isNotEmpty()) {
+                                        snackbarHostState.showSnackbar(
+                                            context.resources.getQuantityString(
+                                                R.plurals.shelf_share_skipped,
+                                                share.failures.size,
+                                                share.failures.size,
+                                            ),
+                                        )
+                                    }
+                                } catch (_: ActivityNotFoundException) {
+                                    snackbarHostState.showSnackbar(shareFailedMessage)
+                                } catch (_: SecurityException) {
+                                    snackbarHostState.showSnackbar(shareFailedMessage)
+                                }
+
+                                is ImageSharePreparation.NothingShareable ->
+                                    snackbarHostState.showSnackbar(shareNoneMessage)
+                            }
+                        }
+                    },
                     onMove = { showMoveDialog = true },
                     onDelete = {
                         val indexOnly = !viewModel.selection.canDeleteFiles()
