@@ -38,12 +38,14 @@ class ScreenshotDeletionLifecycleTest {
     private lateinit var dao: ScreenshotDao
     private lateinit var requestFactory: RecordingRequestFactory
     private lateinit var thumbnailStore: ThumbnailStore
+    private lateinit var originalStore: PickerOriginalStore
     private lateinit var pickerFiles: ConfigurablePickerFileDeletion
     private lateinit var deleter: ScreenshotDeleter
     private lateinit var reminderWork: RecordingReminderWorkOperations
     private lateinit var reminderScheduler: ReminderScheduler
     private lateinit var reminderStateCoordinator: ReminderStateCoordinator
     private lateinit var thumbnailDirectory: File
+    private lateinit var originalDirectory: File
     private var nextMediaStoreId = 1L
     private var nextPickerId = -1L
 
@@ -56,8 +58,9 @@ class ScreenshotDeletionLifecycleTest {
         dao = database.screenshotDao()
         requestFactory = RecordingRequestFactory(context)
         thumbnailStore = ThumbnailStore(context, BitmapDecoder(context.contentResolver))
+        originalStore = PickerOriginalStore(context, context.contentResolver)
         pickerFiles = ConfigurablePickerFileDeletion(
-            ThumbnailPickerFileDeletionBoundary(thumbnailStore),
+            ThumbnailPickerFileDeletionBoundary(thumbnailStore, originalStore),
         )
         reminderWork = RecordingReminderWorkOperations()
         reminderStateCoordinator = ReminderStateCoordinator()
@@ -73,12 +76,16 @@ class ScreenshotDeletionLifecycleTest {
         thumbnailDirectory = File(context.filesDir, "picked_thumbnails")
         thumbnailDirectory.deleteRecursively()
         thumbnailDirectory.mkdirs()
+        originalDirectory = File(context.filesDir, PickerOriginalStore.DIRECTORY)
+        originalDirectory.deleteRecursively()
+        originalDirectory.mkdirs()
     }
 
     @After
     fun tearDown() {
         database.close()
         thumbnailDirectory.deleteRecursively()
+        originalDirectory.deleteRecursively()
     }
 
     @Test
@@ -162,6 +169,40 @@ class ScreenshotDeletionLifecycleTest {
         assertThat(dao.entityById(row.id)).isNull()
         assertThat(reminderWork.targetsFor(row.id)).isEmpty()
         assertThat(reminderWork.cancelledNotificationIds).contains(row.id)
+    }
+
+    @Test
+    fun `permanent deletion removes referenced original and orphan generations`() = runTest {
+        val key = nextPickerId--
+        val source = File(context.cacheDir, "exact-$key.png").apply { writeText("exact") }
+        val referencedPath = checkNotNull(
+            originalStore.save(key.toString(), Uri.fromFile(source), "Screenshot.png"),
+        )
+        val orphan = File(originalDirectory, "$key--orphan--old.png").apply {
+            writeText("orphan")
+        }
+        val id = dao.insertDiscovered(
+            ScreenshotEntity(
+                mediaStoreId = key,
+                uri = referencedPath,
+                displayName = "Screenshot.png",
+                relativePath = "",
+                dateAdded = 1,
+                sizeBytes = File(referencedPath).length(),
+                width = 10,
+                height = 10,
+                source = ScreenshotSource.PICKER,
+                localThumbnailPath = referencedPath,
+            ),
+        )
+        dao.putText(ScreenshotTextEntity(id, "private OCR"))
+
+        val outcome = deleter.finalizeDeletion(listOf(id))
+
+        assertThat(outcome).isEqualTo(PermanentDeletionOutcome(removedCount = 1))
+        assertThat(File(referencedPath).exists()).isFalse()
+        assertThat(orphan.exists()).isFalse()
+        assertThat(dao.entityById(id)).isNull()
     }
 
     @Test
@@ -599,10 +640,13 @@ class ScreenshotDeletionLifecycleTest {
         val retainedIds = mutableSetOf<Long>()
         val throwingIds = mutableSetOf<Long>()
 
-        override fun delete(mediaStoreId: Long): PickerFileDeletionResult {
+        override fun delete(
+            mediaStoreId: Long,
+            referencedPath: String?,
+        ): PickerFileDeletionResult {
             if (mediaStoreId in throwingIds) error("forced picker deletion failure")
             if (mediaStoreId in retainedIds) return PickerFileDeletionResult.RETAINED
-            return delegate.delete(mediaStoreId)
+            return delegate.delete(mediaStoreId, referencedPath)
         }
     }
 

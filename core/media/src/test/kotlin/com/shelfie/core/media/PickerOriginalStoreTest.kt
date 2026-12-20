@@ -95,13 +95,18 @@ class PickerOriginalStoreTest {
         store.maxTotalOriginalBytes = 8
         val first = File(temporaryFolder.root, "first.png").apply { writeText("12345") }
         val second = File(temporaryFolder.root, "second.png").apply { writeText("67890") }
-        assertThat(store.save("-11", Uri.fromFile(first), "first.png")).isNotNull()
+        val firstPath = checkNotNull(store.save("-11", Uri.fromFile(first), "first.png"))
         assertThat(store.save("-12", Uri.fromFile(second), "second.png")).isNull()
 
-        // Replacing the same key spends against the post-commit total, not both
-        // generations at once.
-        assertThat(store.save("-11", Uri.fromFile(second), "second.png")).isNotNull()
+        // Replacement also needs temporary physical headroom for both generations;
+        // a crash before Room commit can never exceed the hard cap.
+        assertThat(store.save("-11", Uri.fromFile(second), "second.png")).isNull()
+        assertThat(File(firstPath).readText()).isEqualTo("12345")
         assertThat(directory.listFiles().orEmpty().sumOf(File::length)).isAtMost(8)
+
+        store.maxTotalOriginalBytes = 10
+        assertThat(store.save("-11", Uri.fromFile(second), "second.png")).isNotNull()
+        assertThat(directory.listFiles().orEmpty().sumOf(File::length)).isAtMost(10)
     }
 
     @Test

@@ -542,7 +542,7 @@ class ScreenshotRepositoryRuleMutationTest {
         )
         val deleter = newDeleter(
             requestFactory = AndroidMediaStoreRequestFactory(context.contentResolver),
-            pickerFiles = PickerFileDeletionBoundary { PickerFileDeletionResult.DELETED },
+            pickerFiles = PickerFileDeletionBoundary { _, _ -> PickerFileDeletionResult.DELETED },
         )
         val isolatedRepository = ScreenshotRepository(
             dao = dao,
@@ -591,7 +591,7 @@ class ScreenshotRepositoryRuleMutationTest {
         val access = MediaAccessChecker(context)
         val failingDeleter = newDeleter(
             requestFactory = AndroidMediaStoreRequestFactory(context.contentResolver),
-            pickerFiles = PickerFileDeletionBoundary { PickerFileDeletionResult.RETAINED },
+            pickerFiles = PickerFileDeletionBoundary { _, _ -> PickerFileDeletionResult.RETAINED },
         )
         val isolatedRepository = ScreenshotRepository(
             dao = dao,
@@ -681,7 +681,7 @@ class ScreenshotRepositoryRuleMutationTest {
         )
         val failingPickerDeleter = newDeleter(
             requestFactory = AndroidMediaStoreRequestFactory(context.contentResolver),
-            pickerFiles = PickerFileDeletionBoundary { PickerFileDeletionResult.RETAINED },
+            pickerFiles = PickerFileDeletionBoundary { _, _ -> PickerFileDeletionResult.RETAINED },
         )
         val isolatedRepository = ScreenshotRepository(
             dao = dao,

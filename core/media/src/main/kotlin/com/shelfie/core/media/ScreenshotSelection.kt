@@ -145,6 +145,11 @@ class ScreenshotSelection(
     suspend fun prepareImageShare(): ImageSharePreparation =
         imageSharer.prepare(selectedIds.value)
 
+    /** Keeps only items that were not included in a launched partial share. */
+    fun retainShareFailures(failures: List<ImageShareFailure>) {
+        selectedIds.update { current -> retainedSelectionAfterShare(current, failures) }
+    }
+
     // ------------------------------------------------------------------ moving
 
     /** Moves the selection into [folderId], or out of any folder when null. */
@@ -201,4 +206,12 @@ class ScreenshotSelection(
         if (ids.isEmpty()) return false
         return runCatching { repository.anyFiled(ids) }.getOrDefault(false)
     }
+}
+
+internal fun retainedSelectionAfterShare(
+    current: Set<Long>,
+    failures: List<ImageShareFailure>,
+): Set<Long> {
+    val failedIds = failures.mapTo(hashSetOf(), ImageShareFailure::screenshotId)
+    return current.filterTo(linkedSetOf()) { it in failedIds }
 }

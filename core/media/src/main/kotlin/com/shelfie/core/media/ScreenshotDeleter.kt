@@ -495,7 +495,7 @@ class ScreenshotDeleter @Inject constructor(
         restoreKnownSafeFailure: Boolean,
     ): PermanentDeletionOutcome {
         val fileResult = try {
-            pickerFiles.delete(row.mediaStoreId)
+            pickerFiles.delete(row.mediaStoreId, row.uri)
         } catch (error: CancellationException) {
             throw error
         } catch (error: Throwable) {

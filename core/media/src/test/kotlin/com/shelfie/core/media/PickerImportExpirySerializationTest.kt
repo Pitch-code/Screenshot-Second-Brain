@@ -349,10 +349,13 @@ class PickerImportExpirySerializationTest {
             resume.countDown()
         }
 
-        override fun delete(mediaStoreId: Long): PickerFileDeletionResult {
+        override fun delete(
+            mediaStoreId: Long,
+            referencedPath: String?,
+        ): PickerFileDeletionResult {
             started.countDown()
             check(resume.await(5, TimeUnit.SECONDS)) { "Timed out waiting to resume deletion" }
-            return delegate.delete(mediaStoreId)
+            return delegate.delete(mediaStoreId, referencedPath)
         }
     }
 

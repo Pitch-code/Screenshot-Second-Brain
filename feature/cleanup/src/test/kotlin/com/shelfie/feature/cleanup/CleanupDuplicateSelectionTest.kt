@@ -82,7 +82,7 @@ class CleanupDuplicateSelectionTest {
         val deleter = ScreenshotDeleter(
             dao = dao,
             requestFactory = UnusedRequestFactory,
-            pickerFiles = PickerFileDeletionBoundary { mediaStoreId ->
+            pickerFiles = PickerFileDeletionBoundary { mediaStoreId, _ ->
                 deletedPickerMediaIds += mediaStoreId
                 val row = insertedRows.values.single { it.mediaStoreId == mediaStoreId }
                 val file = File(checkNotNull(row.localThumbnailPath))

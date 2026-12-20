@@ -108,7 +108,7 @@ class FolderDeletionFailureTest {
         val deleter = ScreenshotDeleter(
             dao = dao,
             requestFactory = TestRequestFactory(context),
-            pickerFiles = PickerFileDeletionBoundary { pickerDeletionResult },
+            pickerFiles = PickerFileDeletionBoundary { _, _ -> pickerDeletionResult },
             mediaMutationCoordinator = MediaMutationCoordinator(),
             reminderScheduler = reminderScheduler,
             reminderStateCoordinator = reminderStateCoordinator,

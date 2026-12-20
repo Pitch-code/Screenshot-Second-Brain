@@ -477,7 +477,7 @@ fun SearchScreen(
                                 when (val share = viewModel.selection.prepareImageShare()) {
                                     is ImageSharePreparation.Ready -> try {
                                         context.startActivity(share.chooserIntent)
-                                        viewModel.selection.clear()
+                                        viewModel.selection.retainShareFailures(share.failures)
                                         if (share.failures.isNotEmpty()) {
                                             snackbarHostState.showSnackbar(
                                                 resources.getQuantityString(

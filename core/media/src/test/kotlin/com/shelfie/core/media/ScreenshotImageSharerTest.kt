@@ -211,6 +211,28 @@ class ScreenshotImageSharerTest {
         assertThat(ready.failures).containsExactly(
             ImageShareFailure(legacyId, ImageShareFailureReason.ORIGINAL_UNAVAILABLE),
         )
+        assertThat(
+            retainedSelectionAfterShare(setOf(shareable, legacyId), ready.failures),
+        ).containsExactly(legacyId)
+    }
+
+    @Test
+    fun `selection over limit shares first hundred and retains the rest`() = runTest {
+        val ids = (1..101).map { index ->
+            insertManagedPicker(
+                mediaStoreId = -(1_000L + index),
+                displayName = "$index.png",
+            )
+        }
+
+        val ready = sharer.prepare(ids) as ImageSharePreparation.Ready
+
+        assertThat(ready.sharedCount).isEqualTo(ScreenshotImageSharer.MAX_SHARE_IMAGES)
+        assertThat(ready.failures).containsExactly(
+            ImageShareFailure(ids.last(), ImageShareFailureReason.SELECTION_LIMIT),
+        )
+        assertThat(retainedSelectionAfterShare(ids.toSet(), ready.failures))
+            .containsExactly(ids.last())
     }
 
     @Test
@@ -249,6 +271,31 @@ class ScreenshotImageSharerTest {
             selection: String?,
             selectionArgs: Array<out String>?,
         ): Int = 0
+    }
+
+    private suspend fun insertManagedPicker(
+        mediaStoreId: Long,
+        displayName: String,
+    ): Long {
+        originalDirectory.mkdirs()
+        val file = File(
+            originalDirectory,
+            "$mediaStoreId--test--$displayName",
+        ).apply { writeText("x") }
+        return dao.insertDiscovered(
+            ScreenshotEntity(
+                mediaStoreId = mediaStoreId,
+                uri = file.absolutePath,
+                displayName = displayName,
+                relativePath = "",
+                dateAdded = -mediaStoreId,
+                sizeBytes = file.length(),
+                width = 10,
+                height = 10,
+                source = ScreenshotSource.PICKER,
+                localThumbnailPath = file.absolutePath,
+            ),
+        )
     }
 
     private suspend fun insertPicker(

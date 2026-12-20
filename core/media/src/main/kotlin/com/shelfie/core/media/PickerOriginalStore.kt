@@ -97,8 +97,10 @@ class PickerOriginalStore @Inject constructor(
                 .orEmpty()
                 .filter(::isCommittedFile)
                 .sumOf(File::length)
-            val projectedBase = committedBytes - priorFiles.sumOf(File::length)
-            val remainingTotal = (maxTotalOriginalBytes - projectedBase).coerceAtLeast(0L)
+            // The staged generation must fit alongside the retained one. This is
+            // intentionally conservative: a process can die before Room commits,
+            // and physical private storage must still remain within the hard cap.
+            val remainingTotal = (maxTotalOriginalBytes - committedBytes).coerceAtLeast(0L)
             val remainingDevice = (directory.usableSpace - MIN_DEVICE_FREE_BYTES)
                 .coerceAtLeast(0L)
             val byteLimit = minOf(maxOriginalBytes, remainingTotal, remainingDevice)
@@ -180,14 +182,29 @@ class PickerOriginalStore @Inject constructor(
         }.getOrNull()
     }
 
-    /** Deletes every generation for one imported image. Already-absent files succeed. */
+    /** Deletes exactly the file referenced by a live row. */
+    fun deleteReferenced(uriOrPath: String): Boolean {
+        val file = managedFile(uriOrPath) ?: return true
+        return !file.exists() || file.delete() || !file.exists()
+    }
+
+    /** Best-effort cleanup for generations no row references. */
+    fun deleteUnreferenced(key: String, retainedPath: String? = null) {
+        if (!VALID_KEY.matches(key)) return
+        val retained = retainedPath?.let(::managedFile)
+        committedFiles(key)
+            .filterNot { it == retained }
+            .forEach { file -> if (file.exists()) file.delete() }
+    }
+
+    /** Deletes every generation for one imported image. */
     fun delete(key: String): Boolean {
         if (!VALID_KEY.matches(key)) return false
-        var deleted = true
+        var referencedDeleted = true
         committedFiles(key).forEach { file ->
-            if (file.exists() && !file.delete() && file.exists()) deleted = false
+            if (file.exists() && !file.delete() && file.exists()) referencedDeleted = false
         }
-        return deleted
+        return referencedDeleted
     }
 
     private fun committedFiles(key: String): List<File> = directory.listFiles()
