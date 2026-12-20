@@ -1,5 +1,6 @@
 package com.shelfie.core.media
 
+import com.shelfie.core.media.backup.OrganizationBackupManager
 import com.shelfie.core.datastore.ShelfiePreferences
 import com.shelfie.core.model.MediaAccess
 import com.shelfie.core.ocr.TEXT_PIPELINE_VERSION
@@ -33,6 +34,7 @@ class ImmediateIndexer @Inject constructor(
     private val classificationRefresher: ClassificationRefresher,
     private val scheduler: IndexScheduler,
     private val preferences: ShelfiePreferences,
+    private val organizationBackupManager: OrganizationBackupManager,
 ) {
 
     /** Serialises discovery/migration work from init and lifecycle resume callbacks. */
@@ -55,6 +57,7 @@ class ImmediateIndexer @Inject constructor(
             try {
                 // Rules commit in DataStore before their Room owners are repaired.
                 // Finish any process-death hand-off before stored-text refresh or OCR.
+                organizationBackupManager.recoverPendingRestoreOrThrow()
                 repository.recoverPendingRuleMutation()
             } catch (error: CancellationException) {
                 throw error

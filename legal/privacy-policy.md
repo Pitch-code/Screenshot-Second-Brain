@@ -11,7 +11,7 @@
 
 ## The short version
 
-Shelfie does not collect your data or upload it. It has no internet permission and everything it does happens on your phone. When you deliberately choose **Share** or **Export**, Android gives only that selected content to the app or document location you choose.
+Shelfie does not collect your data or upload it. It has no internet permission and everything it does happens on your phone. When you deliberately choose **Share**, **Export**, or **Back up organization**, Android gives only that selected content to the app or document location you choose.
 
 ---
 
@@ -29,7 +29,7 @@ Shelfie does not collect your data or upload it. It has no internet permission a
 
 We collect no personal information. We do not operate a server that receives your data. We have no user accounts, so we never ask for your name, email address, or phone number. We do not use advertising networks, analytics services, crash-reporting services, or any third-party SDK that transmits data.
 
-**User-chosen sharing:** when you choose **Share original image**, Shelfie gives only the selected image files to Android Sharesheet with temporary read-only access. You choose the receiving app, whose privacy terms then apply. Recognised text, notes, and detected values are not added to image shares.
+**User-chosen sharing and files:** when you choose **Share original image**, Shelfie gives only the selected image files to Android Sharesheet with temporary read-only access. When you choose **Export** or **Back up organization**, Android asks you to choose a document provider. Organization backups contain folders, sorting rules, notes, Keep choices, categories you chose, and one-way screenshot fingerprints; they exclude screenshot bytes, recognised text, detected values, purchases, reminders, usage and diagnostics. Shelfie does not encrypt the backup file itself, so choose a location you trust. The receiving app or provider operates under its own terms.
 
 ## 3. Why we can make that promise credibly
 
@@ -78,7 +78,7 @@ Shelfie still works. You can select individual images through Android's system p
 
 In your app's private storage directory on your device, which other apps cannot read. Nothing is stored on Shelfie servers because there are no Shelfie servers. A receiving app or document provider you deliberately select for Share or Export may retain that selected content under its own terms.
 
-Your extracted text index may be included in **Android's own system backup** if you have device backup enabled in your Google account settings. That backup is operated by Google under [Google's Privacy Policy](https://policies.google.com/privacy), not by us, and you control it in your device settings. You can exclude Shelfie from backup in your Android backup settings.
+Shelfie's Android backup rules exclude its Room index, exact private image copies, and Preferences DataStore from automatic cloud backup and device transfer. Organization portability is instead an explicit file you create through **Back up organization**.
 
 ## 6. How long we keep it
 
@@ -95,7 +95,7 @@ Rights such as access, correction, deletion, portability, and objection exist un
 
 In Shelfie's case these are satisfied directly on the device, because we are not holding your data:
 
-- **Access / portability** — Settings → Export my data produces a file of your index
+- **Access / portability** — Settings → Export my data produces a readable index export; Back up organization produces a versioned organization-only restore file
 - **Deletion** — Settings → Clear index, or uninstall
 - **Correction** — edit any category or create a rule in the app
 - **Objection / withdrawal of consent** — revoke the photo permission in Android settings at any time

@@ -9,6 +9,8 @@ import androidx.room.RawQuery
 import androidx.room.Transaction
 import androidx.sqlite.db.SupportSQLiteQuery
 import com.shelfie.core.database.SearchSqlQuery
+import com.shelfie.core.database.OrganizationRestoreMutation
+import com.shelfie.core.database.OrganizationRoomRestoreResult
 import com.shelfie.core.database.ShelfQuery
 import com.shelfie.core.database.entity.FolderEntity
 import com.shelfie.core.database.entity.ScreenshotEntity
@@ -1255,6 +1257,149 @@ interface ScreenshotDao {
 
     @Query("SELECT * FROM screenshots WHERE id = :id")
     fun observeById(id: Long): Flow<ScreenshotEntity?>
+
+    // ----------------------------------------------------- organization backup
+
+    @Query("SELECT * FROM folders ORDER BY name COLLATE NOCASE ASC, id ASC")
+    suspend fun foldersForOrganizationBackup(): List<FolderEntity>
+
+    @Query(
+        """
+        SELECT * FROM screenshots
+        WHERE is_deleted = 0
+          AND (
+            folder_id IS NOT NULL
+            OR user_note IS NOT NULL
+            OR is_kept = 1
+            OR category_source = 'MANUAL'
+          )
+        ORDER BY id ASC
+        """,
+    )
+    suspend fun rowsForOrganizationBackup(): List<ScreenshotEntity>
+
+    /** Candidate rows contain file identity metadata but never OCR text. */
+    @Query(
+        """
+        SELECT * FROM screenshots
+        WHERE is_deleted = 0
+        ORDER BY id ASC
+        """,
+    )
+    suspend fun liveRowsForOrganizationRestore(): List<ScreenshotEntity>
+
+    @Query(
+        """
+        UPDATE screenshots
+        SET user_note = COALESCE(user_note, :note),
+            is_kept = CASE WHEN :keep THEN 1 ELSE is_kept END,
+            folder_id = COALESCE(folder_id, :folderId),
+            category = COALESCE(:manualCategory, category),
+            category_confidence = CASE
+                WHEN :manualCategory IS NOT NULL THEN 1.0
+                ELSE category_confidence
+            END,
+            category_source = CASE
+                WHEN :manualCategory IS NOT NULL THEN 'MANUAL'
+                ELSE category_source
+            END,
+            matched_rule_id = CASE
+                WHEN :manualCategory IS NOT NULL THEN NULL
+                ELSE matched_rule_id
+            END,
+            classifier_version = CASE
+                WHEN :manualCategory IS NOT NULL THEN 0
+                ELSE classifier_version
+            END,
+            category_score = CASE
+                WHEN :manualCategory IS NOT NULL THEN 0
+                ELSE category_score
+            END,
+            category_margin = CASE
+                WHEN :manualCategory IS NOT NULL THEN 0
+                ELSE category_margin
+            END
+        WHERE id = :id AND is_deleted = 0
+        """,
+    )
+    suspend fun applyOrganizationFields(
+        id: Long,
+        note: String?,
+        keep: Boolean,
+        folderId: Long?,
+        manualCategory: ScreenshotCategory?,
+    ): Int
+
+    /** Non-destructive merge: destination-owned values always win conflicts. */
+    @Transaction
+    suspend fun applyOrganizationRestore(
+        folders: List<FolderEntity>,
+        mutations: List<OrganizationRestoreMutation>,
+    ): OrganizationRoomRestoreResult {
+        var foldersCreated = 0
+        var conflicts = 0
+        val folderIdsByKey = linkedMapOf<String, Long>()
+        folders.forEach { folder ->
+            val existing = folderByNameKey(folder.nameKey)
+            if (existing != null && existing.icon != folder.icon) conflicts++
+            val folderId = existing?.id ?: insertFolder(folder).takeIf { it > 0L }
+                ?: folderByNameKey(folder.nameKey)?.id
+            if (existing == null && folderId != null) foldersCreated++
+            if (folderId != null) folderIdsByKey[folder.nameKey] = folderId
+        }
+
+        var itemsUpdated = 0
+        mutations.forEach { mutation ->
+            val current = entityById(mutation.screenshotId)
+            if (current == null || current.isDeleted) return@forEach
+
+            val noteToSet = mutation.note?.takeIf { note ->
+                when {
+                    current.userNote == null -> true
+                    current.userNote == note -> false
+                    else -> {
+                        conflicts++
+                        false
+                    }
+                }
+            }
+            val requestedFolderId = mutation.folderNameKey?.let(folderIdsByKey::get)
+            val folderToSet = requestedFolderId?.takeIf { requested ->
+                when {
+                    current.folderId == null -> true
+                    current.folderId == requested -> false
+                    else -> {
+                        conflicts++
+                        false
+                    }
+                }
+            }
+            val categoryToSet = mutation.manualCategory?.takeIf { requested ->
+                when (current.categorySource) {
+                    CategorySource.MANUAL -> {
+                        if (current.category != requested) conflicts++
+                        false
+                    }
+                    CategorySource.USER_RULE -> {
+                        conflicts++
+                        false
+                    }
+                    else -> true
+                }
+            }
+            val keepChanges = mutation.keep && !current.isKept
+            if (noteToSet != null || folderToSet != null || categoryToSet != null || keepChanges) {
+                itemsUpdated += applyOrganizationFields(
+                    id = current.id,
+                    note = noteToSet,
+                    keep = keepChanges,
+                    folderId = folderToSet,
+                    manualCategory = categoryToSet,
+                )
+            }
+        }
+        return OrganizationRoomRestoreResult(foldersCreated, itemsUpdated, conflicts)
+    }
 
     // ------------------------------------------------------------------ export
 

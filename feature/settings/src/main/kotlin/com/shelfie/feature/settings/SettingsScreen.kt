@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.foundation.clickable
+import androidx.compose.material.icons.outlined.Backup
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.FolderOpen
@@ -24,6 +25,7 @@ import androidx.compose.material.icons.outlined.Redeem
 import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.StarBorder
 import com.shelfie.core.model.IndexState
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -74,11 +76,13 @@ fun SettingsScreen(
     viewModel: SettingsViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val organizationTransfer by viewModel.organizationTransfer.collectAsStateWithLifecycle()
     val rulePreview by viewModel.rulePreview.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val exportFilename = stringResource(R.string.settings_export_filename)
+    val backupFilename = stringResource(R.string.settings_backup_filename)
     val exportSaved = stringResource(R.string.settings_export_saved)
     val exportFailed = stringResource(R.string.settings_export_failed)
     val clipboard = LocalClipboardManager.current
@@ -128,14 +132,21 @@ fun SettingsScreen(
             val content = viewModel.buildExport()
             val ok = withContext(Dispatchers.IO) {
                 runCatching {
-                    context.contentResolver.openOutputStream(uri)?.use { out ->
-                        out.write(content.toByteArray())
-                    }
+                    val output = context.contentResolver.openOutputStream(uri)
+                        ?: error("Document provider returned no output stream")
+                    output.use { out -> out.write(content.toByteArray()) }
                 }.isSuccess
             }
             snackbarHostState.showSnackbar(if (ok) exportSaved else exportFailed)
         }
     }
+
+    val backupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri: Uri? -> uri?.let(viewModel::onBackupOrganization) }
+    val restoreOrganizationLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri: Uri? -> uri?.let(viewModel::onPreviewOrganizationRestore) }
 
     val resolvedMessage = state.message?.resolve() ?: state.failureText
     LaunchedEffect(resolvedMessage) {
@@ -144,6 +155,38 @@ fun SettingsScreen(
             viewModel.onMessageShown()
         }
     }
+
+    if (organizationTransfer is OrganizationTransferUiState.Preview) {
+        val preview = (organizationTransfer as OrganizationTransferUiState.Preview).summary
+        AlertDialog(
+            onDismissRequest = viewModel::onCancelOrganizationRestore,
+            title = { Text(stringResource(R.string.settings_restore_org_preview_title)) },
+            text = {
+                Text(
+                    stringResource(
+                        R.string.settings_restore_org_preview_body,
+                        preview.matched,
+                        preview.unmatched,
+                        preview.ambiguous,
+                        preview.folders,
+                        preview.rules,
+                    ),
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = viewModel::onConfirmOrganizationRestore) {
+                    Text(stringResource(R.string.settings_restore_org_confirm))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = viewModel::onCancelOrganizationRestore) {
+                    Text(stringResource(R.string.settings_restore_org_cancel))
+                }
+            },
+        )
+    }
+
+    val transferWorking = organizationTransfer is OrganizationTransferUiState.Working
 
     Column(modifier = modifier.fillMaxSize()) {
         LazyColumn(
@@ -378,6 +421,44 @@ fun SettingsScreen(
             // places to keep correct.
 
             item { SectionHeader(stringResource(R.string.settings_section_data)) }
+            item {
+                ListItem(
+                    leadingContent = { Icon(Icons.Outlined.Backup, contentDescription = null) },
+                    headlineContent = { Text(stringResource(R.string.settings_backup_title)) },
+                    supportingContent = { Text(stringResource(R.string.settings_backup_detail)) },
+                    trailingContent = {
+                        TextButton(
+                            enabled = !transferWorking,
+                            onClick = { backupLauncher.launch(backupFilename) },
+                        ) {
+                            Text(stringResource(R.string.settings_backup_cta))
+                        }
+                    },
+                )
+            }
+            item {
+                ListItem(
+                    leadingContent = { Icon(Icons.Outlined.Restore, contentDescription = null) },
+                    headlineContent = {
+                        Text(stringResource(R.string.settings_restore_org_title))
+                    },
+                    supportingContent = {
+                        Text(stringResource(R.string.settings_restore_org_detail))
+                    },
+                    trailingContent = {
+                        TextButton(
+                            enabled = !transferWorking,
+                            onClick = {
+                                restoreOrganizationLauncher.launch(
+                                    arrayOf("application/json", "text/json", "text/plain"),
+                                )
+                            },
+                        ) {
+                            Text(stringResource(R.string.settings_restore_org_cta))
+                        }
+                    },
+                )
+            }
             item {
                 ListItem(
                     headlineContent = { Text(stringResource(R.string.settings_export_title)) },
