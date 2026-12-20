@@ -56,9 +56,11 @@ class ThumbnailStore @Inject constructor(
     /**
      * Removes the private copy for [key]. An already-missing file is success: there
      * is no local data left to retain, so its database row can be finalized safely.
+     * The final existence check closes the race between the first check and delete;
+     * a false result therefore means the file is still present and safe to restore.
      */
     fun delete(key: String): Boolean = File(directory, "$key.jpg").let { file ->
-        !file.exists() || file.delete()
+        !file.exists() || file.delete() || !file.exists()
     }
 
     // pathFor, totalBytes and pruneExcept lived here and had no callers.

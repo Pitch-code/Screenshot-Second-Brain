@@ -22,11 +22,11 @@ import javax.inject.Singleton
  * policy requires the app to stay useful in that case.
  */
 @Singleton
-class MediaAccessChecker @Inject constructor(
+open class MediaAccessChecker @Inject constructor(
     @ApplicationContext private val context: Context,
 ) {
 
-    fun current(): MediaAccess = when {
+    open fun current(): MediaAccess = when {
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> {
             when {
                 isGranted(Manifest.permission.READ_MEDIA_IMAGES) -> MediaAccess.FULL
@@ -51,7 +51,7 @@ class MediaAccessChecker @Inject constructor(
             }
     }
 
-    fun canReadAnyMedia(): Boolean = current() != MediaAccess.DENIED
+    open fun canReadAnyMedia(): Boolean = current() != MediaAccess.DENIED
 
     private fun isGranted(permission: String): Boolean =
         ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED

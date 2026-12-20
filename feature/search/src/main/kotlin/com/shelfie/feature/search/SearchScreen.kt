@@ -84,6 +84,7 @@ import com.shelfie.core.designsystem.component.EmptyState
 import com.shelfie.core.designsystem.component.HighlightedText
 import com.shelfie.core.designsystem.component.ScreenshotTile
 import com.shelfie.core.designsystem.component.ShelfChip
+import com.shelfie.core.designsystem.component.resolve
 import com.shelfie.core.model.Screenshot
 import com.shelfie.core.model.ScreenshotAction
 import com.shelfie.core.model.SearchQuery
@@ -140,6 +141,8 @@ fun SearchScreen(
 
     val selectedFolderIds by viewModel.folderSelection.collectAsStateWithLifecycle()
     val folderDeletePrompt by viewModel.folderDeletePrompt.collectAsStateWithLifecycle()
+    val folderDeletionFeedback by
+        viewModel.folderDeletionFeedback.collectAsStateWithLifecycle()
 
     // Separate from showCreateFolder, which creates a folder *and* moves a selection
     // into it. Sharing one flag would file whatever happened to be selected.
@@ -162,6 +165,14 @@ fun SearchScreen(
     val nothingToCopyLabel =
         stringResource(com.shelfie.core.designsystem.R.string.nothing_to_copy)
     val scope = rememberCoroutineScope()
+
+    val resolvedFolderDeletionFeedback = folderDeletionFeedback?.resolve()
+    LaunchedEffect(resolvedFolderDeletionFeedback) {
+        resolvedFolderDeletionFeedback?.let { message ->
+            snackbarHostState.showSnackbar(message)
+            viewModel.onFolderDeletionFeedbackShown()
+        }
+    }
 
     val deleteLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult(),

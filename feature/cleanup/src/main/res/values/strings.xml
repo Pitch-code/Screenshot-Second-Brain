@@ -48,8 +48,18 @@
     <string name="cleanup_mixed_legacy_note">Shelfie will permanently delete its picker-owned copies. Other selected files will only be removed from Shelfie and will keep using device storage.</string>
 
     <string name="cleanup_confirmation_unavailable">Android’s delete confirmation could not be opened. Nothing was deleted.</string>
-    <string name="cleanup_delete_failed">Cleanup could not finish. The screenshots were restored; try again.</string>
-    <string name="cleanup_finalize_failed">The files were deleted, but Shelfie could not finish removing their index. It will retry during maintenance.</string>
+    <string name="cleanup_delete_failed">Cleanup could not finish. Files that were not deleted were restored; try again.</string>
+    <string name="cleanup_finalize_failed">The files were deleted, but Shelfie could not finish removing their index. They remain hidden and maintenance will retry.</string>
+    <plurals name="cleanup_hidden_retry">
+        <item quantity="one">Cleanup could not finish 1 item. It remains hidden because its file may already be gone, and maintenance will retry.</item>
+        <item quantity="other">Cleanup could not finish %1$d items. They remain hidden because their files may already be gone, and maintenance will retry.</item>
+    </plurals>
+    <plurals name="cleanup_partial_failure">
+        <item quantity="one">Removed %1$d. Could not finish 1 item. %3$d remain hidden for a safe maintenance retry.</item>
+        <item quantity="other">Removed %1$d. Could not finish %2$d items. %3$d remain hidden for a safe maintenance retry.</item>
+    </plurals>
+    <string name="cleanup_restore_failed">Shelfie could not restore the selection yet. Nothing was deleted; maintenance will retry safely.</string>
+    <string name="cleanup_retry">Retry</string>
     <plurals name="cleanup_picker_deleted">
         <item quantity="one">Permanently deleted %d picker-owned copy</item>
         <item quantity="other">Permanently deleted %d picker-owned copies</item>

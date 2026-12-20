@@ -1,5 +1,6 @@
 package com.shelfie.core.media
 
+import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
@@ -10,6 +11,7 @@ import com.google.common.truth.Truth.assertThat
 import com.shelfie.core.database.IndexRecoveryBarrier
 import com.shelfie.core.database.ShelfieDatabase
 import com.shelfie.core.database.dao.ScreenshotDao
+import com.shelfie.core.database.entity.FolderEntity
 import com.shelfie.core.database.entity.ScreenshotEntity
 import com.shelfie.core.database.entity.ScreenshotTextEntity
 import com.shelfie.core.datastore.RuleUpdateResult
@@ -17,6 +19,7 @@ import com.shelfie.core.datastore.ShelfiePreferences
 import com.shelfie.core.datastore.UserRuleStore
 import com.shelfie.core.model.CategorySource
 import com.shelfie.core.model.IndexState
+import com.shelfie.core.model.MediaAccess
 import com.shelfie.core.model.ScreenshotAction
 import com.shelfie.core.model.ScreenshotCategory
 import com.shelfie.core.model.ScreenshotSource
@@ -27,6 +30,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Before
@@ -46,17 +50,19 @@ class ScreenshotRepositoryRuleMutationTest {
     @get:Rule
     val temporaryFolder = TemporaryFolder()
 
+    private lateinit var context: Context
     private lateinit var database: ShelfieDatabase
     private lateinit var dao: ScreenshotDao
     private lateinit var dataStoreScope: CoroutineScope
     private lateinit var dataStore: DataStore<Preferences>
+    private lateinit var preferences: ShelfiePreferences
     private lateinit var ruleStore: UserRuleStore
     private lateinit var ruleMutationCoordinator: RuleMutationCoordinator
     private lateinit var repository: ScreenshotRepository
 
     @Before
     fun setUp() {
-        val context = RuntimeEnvironment.getApplication()
+        context = RuntimeEnvironment.getApplication()
         database = Room.inMemoryDatabaseBuilder(context, ShelfieDatabase::class.java)
             .allowMainThreadQueries()
             .build()
@@ -68,6 +74,7 @@ class ScreenshotRepositoryRuleMutationTest {
             produceFile = { File(temporaryFolder.root, "repository-rules.preferences_pb") },
         )
         ruleStore = UserRuleStore(dataStore)
+        preferences = ShelfiePreferences(dataStore)
         ruleMutationCoordinator = RuleMutationCoordinator()
         val accessChecker = MediaAccessChecker(context)
         repository = ScreenshotRepository(
@@ -77,7 +84,7 @@ class ScreenshotRepositoryRuleMutationTest {
                 contentResolver = context.contentResolver,
                 accessChecker = accessChecker,
             ),
-            preferences = ShelfiePreferences(dataStore),
+            preferences = preferences,
             ruleStore = ruleStore,
             accessChecker = accessChecker,
             recoveryBarrier = IndexRecoveryBarrier(dao),
@@ -85,9 +92,11 @@ class ScreenshotRepositoryRuleMutationTest {
             deleter = ScreenshotDeleter(
                 dao = dao,
                 requestFactory = AndroidMediaStoreRequestFactory(context.contentResolver),
-                thumbnailStore = ThumbnailStore(
-                    context = context,
-                    bitmapDecoder = BitmapDecoder(context.contentResolver),
+                pickerFiles = ThumbnailPickerFileDeletionBoundary(
+                    ThumbnailStore(
+                        context = context,
+                        bitmapDecoder = BitmapDecoder(context.contentResolver),
+                    ),
                 ),
             ),
         )
@@ -484,6 +493,231 @@ class ScreenshotRepositoryRuleMutationTest {
         assertThat(dao.textFor(id)).isNull()
     }
 
+    @Test
+    fun `reconcile restores only staged media whose file still exists`() = runTest {
+        val liveMediaId = 301L
+        val missingMediaId = 302L
+        val liveRowId = dao.insertDiscovered(
+            ScreenshotEntity(
+                mediaStoreId = liveMediaId,
+                uri = "content://media/external/images/media/$liveMediaId",
+                displayName = "Screenshot_live.png",
+                relativePath = "Pictures/Screenshots/",
+                dateAdded = 3,
+                sizeBytes = 100,
+                width = 10,
+                height = 10,
+            ),
+        )
+        val missingRowId = dao.insertDiscovered(
+            ScreenshotEntity(
+                mediaStoreId = missingMediaId,
+                uri = "content://media/external/images/media/$missingMediaId",
+                displayName = "Screenshot_missing.png",
+                relativePath = "Pictures/Screenshots/",
+                dateAdded = 2,
+                sizeBytes = 100,
+                width = 10,
+                height = 10,
+            ),
+        )
+        dao.stagePermanentConfirmation(listOf(liveRowId, missingRowId))
+
+        val access = FullMediaAccessChecker(context)
+        val source = FixedMediaStoreSource(
+            context = context,
+            accessChecker = access,
+            screenshots = listOf(
+                MediaStoreScreenshot(
+                    mediaStoreId = liveMediaId,
+                    uri = "content://media/external/images/media/$liveMediaId",
+                    displayName = "Screenshot_live.png",
+                    relativePath = "Pictures/Screenshots/",
+                    dateAdded = 3,
+                    sizeBytes = 100,
+                    width = 10,
+                    height = 10,
+                ),
+            ),
+            liveIds = setOf(liveMediaId),
+        )
+        val deleter = ScreenshotDeleter(
+            dao = dao,
+            requestFactory = AndroidMediaStoreRequestFactory(context.contentResolver),
+            pickerFiles = PickerFileDeletionBoundary { PickerFileDeletionResult.DELETED },
+        )
+        val isolatedRepository = ScreenshotRepository(
+            dao = dao,
+            mediaStore = source,
+            preferences = preferences,
+            ruleStore = ruleStore,
+            accessChecker = access,
+            recoveryBarrier = IndexRecoveryBarrier(dao),
+            ruleMutationCoordinator = ruleMutationCoordinator,
+            deleter = deleter,
+        )
+
+        val report = isolatedRepository.reconcile(nowSeconds = 5_000)
+
+        assertThat(report).isEqualTo(
+            ReconcileReport.Completed(
+                discovered = 0,
+                pruned = 1,
+                purged = 0,
+                stagingRestored = 1,
+            ),
+        )
+        assertThat(dao.entityById(liveRowId)?.isDeleted).isFalse()
+        assertThat(dao.entityById(missingRowId)).isNull()
+    }
+
+    @Test
+    fun `folder rows remain when screenshot finalization fails`() = runTest {
+        val folderId = dao.insertFolder(
+            FolderEntity(name = "Retry folder", nameKey = "retry folder"),
+        )
+        val pickerId = dao.insertDiscovered(
+            ScreenshotEntity(
+                mediaStoreId = -300L,
+                uri = File(temporaryFolder.root, "retained-picker.jpg").absolutePath,
+                displayName = "retained-picker.jpg",
+                relativePath = "",
+                dateAdded = 1,
+                sizeBytes = 100,
+                width = 10,
+                height = 10,
+                source = ScreenshotSource.PICKER,
+                folderId = folderId,
+            ),
+        )
+        val access = MediaAccessChecker(context)
+        val failingDeleter = ScreenshotDeleter(
+            dao = dao,
+            requestFactory = AndroidMediaStoreRequestFactory(context.contentResolver),
+            pickerFiles = PickerFileDeletionBoundary { PickerFileDeletionResult.RETAINED },
+        )
+        val isolatedRepository = ScreenshotRepository(
+            dao = dao,
+            mediaStore = MediaStoreScreenshotSource(
+                context = context,
+                contentResolver = context.contentResolver,
+                accessChecker = access,
+            ),
+            preferences = preferences,
+            ruleStore = ruleStore,
+            accessChecker = access,
+            recoveryBarrier = IndexRecoveryBarrier(dao),
+            ruleMutationCoordinator = ruleMutationCoordinator,
+            deleter = failingDeleter,
+        )
+
+        val result = isolatedRepository.finalizeFolderDeletion(
+            folderIds = listOf(folderId),
+            screenshotIds = listOf(pickerId),
+        )
+
+        assertThat(result).isEqualTo(
+            FolderPermanentDeletionResult.FinalizationFailed(
+                PermanentDeletionOutcome(
+                    failedCount = 1,
+                    restoredRowIds = setOf(pickerId),
+                ),
+            ),
+        )
+        assertThat(dao.folderByNameKey("retry folder")?.id).isEqualTo(folderId)
+        assertThat(dao.entityById(pickerId)?.isDeleted).isFalse()
+        assertThat(dao.entityById(pickerId)?.folderId).isEqualTo(folderId)
+    }
+
+    @Test
+    fun `reconcile continues discovery and pruning after picker expiry failure`() = runTest {
+        val expiredPickerId = dao.insertDiscovered(
+            ScreenshotEntity(
+                mediaStoreId = -200L,
+                uri = File(temporaryFolder.root, "undeletable-picker.jpg").absolutePath,
+                displayName = "undeletable-picker.jpg",
+                relativePath = "",
+                dateAdded = 1,
+                sizeBytes = 100,
+                width = 10,
+                height = 10,
+                isDeleted = true,
+                deletedAt = 1,
+                source = ScreenshotSource.PICKER,
+            ),
+        )
+        dao.putText(ScreenshotTextEntity(expiredPickerId, "retry private OCR"))
+
+        val staleMediaId = 200L
+        val staleRowId = dao.insertDiscovered(
+            ScreenshotEntity(
+                mediaStoreId = staleMediaId,
+                uri = "content://media/external/images/media/$staleMediaId",
+                displayName = "Screenshot_stale.png",
+                relativePath = "Pictures/Screenshots/",
+                dateAdded = 2,
+                sizeBytes = 100,
+                width = 10,
+                height = 10,
+            ),
+        )
+        dao.putText(ScreenshotTextEntity(staleRowId, "stale OCR"))
+
+        val discoveredMediaId = 201L
+        val access = FullMediaAccessChecker(context)
+        val source = FixedMediaStoreSource(
+            context = context,
+            accessChecker = access,
+            screenshots = listOf(
+                MediaStoreScreenshot(
+                    mediaStoreId = discoveredMediaId,
+                    uri = "content://media/external/images/media/$discoveredMediaId",
+                    displayName = "Screenshot_new.png",
+                    relativePath = "Pictures/Screenshots/",
+                    dateAdded = 3,
+                    sizeBytes = 100,
+                    width = 10,
+                    height = 10,
+                ),
+            ),
+            liveIds = setOf(discoveredMediaId),
+        )
+        val failingPickerDeleter = ScreenshotDeleter(
+            dao = dao,
+            requestFactory = AndroidMediaStoreRequestFactory(context.contentResolver),
+            pickerFiles = PickerFileDeletionBoundary { PickerFileDeletionResult.RETAINED },
+        )
+        val isolatedRepository = ScreenshotRepository(
+            dao = dao,
+            mediaStore = source,
+            preferences = preferences,
+            ruleStore = ruleStore,
+            accessChecker = access,
+            recoveryBarrier = IndexRecoveryBarrier(dao),
+            ruleMutationCoordinator = ruleMutationCoordinator,
+            deleter = failingPickerDeleter,
+        )
+
+        val now = 30L * 24 * 60 * 60 + 2
+        val report = isolatedRepository.reconcile(nowSeconds = now)
+
+        assertThat(report).isEqualTo(
+            ReconcileReport.Completed(
+                discovered = 1,
+                pruned = 1,
+                purged = 0,
+                purgeFailed = 1,
+                purgeHidden = 1,
+            ),
+        )
+        assertThat(dao.entityById(expiredPickerId)?.isDeleted).isTrue()
+        assertThat(dao.entityById(expiredPickerId)?.deletedAt)
+            .isEqualTo(com.shelfie.core.database.dao.PERMANENT_DELETION_PENDING_AT)
+        assertThat(dao.entityById(staleRowId)).isNull()
+        assertThat(dao.idForMediaStoreId(discoveredMediaId)).isNotNull()
+        assertThat(preferences.lastReconcileAt.first()).isEqualTo(now)
+    }
+
     private suspend fun insert(
         category: ScreenshotCategory,
         source: CategorySource,
@@ -514,4 +748,24 @@ class ScreenshotRepositoryRuleMutationTest {
     )
 
     private suspend fun row(id: Long): ScreenshotEntity = dao.byIds(listOf(id)).single()
+
+    private class FullMediaAccessChecker(context: Context) : MediaAccessChecker(context) {
+        override fun current(): MediaAccess = MediaAccess.FULL
+        override fun canReadAnyMedia(): Boolean = true
+    }
+
+    private class FixedMediaStoreSource(
+        context: Context,
+        accessChecker: MediaAccessChecker,
+        private val screenshots: List<MediaStoreScreenshot>,
+        private val liveIds: Set<Long>,
+    ) : MediaStoreScreenshotSource(context, context.contentResolver, accessChecker) {
+        override suspend fun queryScreenshotsSince(
+            sinceDateAddedSeconds: Long,
+            limit: Int,
+            includeFolders: Set<String>,
+        ): List<MediaStoreScreenshot> = screenshots
+
+        override suspend fun queryAllImageIds(): Set<Long> = liveIds
+    }
 }

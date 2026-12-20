@@ -4,6 +4,9 @@ import com.shelfie.core.classify.EntityExtractor
 import com.shelfie.core.classify.ScreenshotClassifier
 import com.shelfie.core.media.AndroidMediaStoreRequestFactory
 import com.shelfie.core.media.MediaStoreRequestFactory
+import com.shelfie.core.media.PickerFileDeletionBoundary
+import com.shelfie.core.media.ThumbnailPickerFileDeletionBoundary
+import com.shelfie.core.ocr.ThumbnailStore
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -24,4 +27,10 @@ object MediaModule {
     fun provideMediaStoreRequestFactory(
         factory: AndroidMediaStoreRequestFactory,
     ): MediaStoreRequestFactory = factory
+
+    @Provides
+    @Singleton
+    fun providePickerFileDeletionBoundary(
+        thumbnailStore: ThumbnailStore,
+    ): PickerFileDeletionBoundary = ThumbnailPickerFileDeletionBoundary(thumbnailStore)
 }

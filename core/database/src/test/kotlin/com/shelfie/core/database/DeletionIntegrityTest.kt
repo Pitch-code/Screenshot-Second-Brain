@@ -2,6 +2,8 @@ package com.shelfie.core.database
 
 import androidx.room.Room
 import com.google.common.truth.Truth.assertThat
+import com.shelfie.core.database.dao.CONFIRMATION_STAGED_AT
+import com.shelfie.core.database.dao.LEGACY_MEDIA_TOMBSTONE_DELETED_AT
 import com.shelfie.core.database.dao.SQL_ID_CHUNK
 import com.shelfie.core.database.dao.ScreenshotDao
 import com.shelfie.core.database.entity.ScreenshotEntity
@@ -98,7 +100,8 @@ class DeletionIntegrityTest {
         val newer = insertWithText("newer", isDeleted = true, deletedAt = 101)
         val active = insertWithText("active", isDeleted = false, deletedAt = 1)
 
-        val removed = dao.purgeDeletedBefore(threshold = 100)
+        val expiredIds = dao.deletedBefore(threshold = 100).map { it.id }
+        val removed = dao.hardDelete(expiredIds)
 
         assertThat(removed).isEqualTo(2)
         listOf(expiredFirst, expiredSecond).forEach { id ->
@@ -113,6 +116,142 @@ class DeletionIntegrityTest {
             assertThat(dao.entityById(id)).isNotNull()
             assertThat(dao.textFor(id)).isEqualTo(text)
         }
+    }
+
+    @Test
+    fun `legacy tombstone blocks rediscovery restore and expiry until file is pruned`() = runTest {
+        val mediaStoreId = nextMediaStoreId++
+        val original = entity(mediaStoreId)
+        val id = dao.insertDiscovered(original)
+        dao.putText(ScreenshotTextEntity(id, "private legacy OCR"))
+
+        assertThat(dao.markLegacyMediaTombstones(listOf(id))).isEqualTo(1)
+
+        val tombstone = checkNotNull(dao.entityById(id))
+        assertThat(tombstone.isDeleted).isTrue()
+        assertThat(tombstone.deletedAt).isEqualTo(LEGACY_MEDIA_TOMBSTONE_DELETED_AT)
+        assertThat(tombstone.displayName).isEmpty()
+        assertThat(tombstone.uri).isEmpty()
+        assertThat(tombstone.sizeBytes).isEqualTo(0)
+        assertThat(dao.textFor(id)).isNull()
+
+        // Discovery uses INSERT OR IGNORE on the unique MediaStore id. Keeping the
+        // minimal row means a still-present legacy file cannot become visible again.
+        val rediscovered = dao.insertDiscovered(
+            original.copy(displayName = "rediscovered.png", dateAdded = original.dateAdded + 1),
+        )
+        assertThat(rediscovered).isEqualTo(-1L)
+        assertThat(dao.entityById(id)?.deletedAt)
+            .isEqualTo(LEGACY_MEDIA_TOMBSTONE_DELETED_AT)
+
+        assertThat(dao.restore(listOf(id))).isEqualTo(0)
+        assertThat(dao.softDelete(listOf(id), deletedAt = 123)).isEqualTo(0)
+        assertThat(dao.entityById(id)?.deletedAt)
+            .isEqualTo(LEGACY_MEDIA_TOMBSTONE_DELETED_AT)
+        assertThat(dao.deletedBefore(Long.MAX_VALUE)).isEmpty()
+        assertThat(dao.entityById(id)).isNotNull()
+
+        // Once MediaStore no longer reports the file, normal prune may remove the
+        // conflict row and its already-cleared FTS data.
+        assertThat(dao.removeByMediaStoreIds(listOf(mediaStoreId))).isEqualTo(1)
+        assertThat(dao.entityById(id)).isNull()
+    }
+
+    @Test
+    fun `atomic hide and restore handle more than one SQLite chunk`() = runTest {
+        val count = SQL_ID_CHUNK + 37
+        val ids = dao.insertDiscoveredAll(List(count) { entity(nextMediaStoreId++) })
+
+        assertThat(dao.softDelete(ids, deletedAt = 123)).isEqualTo(count)
+        assertThat(dao.entityById(ids.first())?.isDeleted).isTrue()
+        assertThat(dao.entityById(ids[SQL_ID_CHUNK])?.isDeleted).isTrue()
+        assertThat(dao.entityById(ids.last())?.isDeleted).isTrue()
+
+        assertThat(dao.restore(ids)).isEqualTo(count)
+        assertThat(dao.entityById(ids.first())?.isDeleted).isFalse()
+        assertThat(dao.entityById(ids[SQL_ID_CHUNK])?.isDeleted).isFalse()
+        assertThat(dao.entityById(ids.last())?.isDeleted).isFalse()
+    }
+
+    @Test
+    fun `later hide chunk failure rolls back every earlier chunk`() = runTest {
+        val count = SQL_ID_CHUNK + 17
+        val ids = dao.insertDiscoveredAll(List(count) { entity(nextMediaStoreId++) })
+        val failingId = ids[SQL_ID_CHUNK + 3]
+        database.openHelper.writableDatabase.execSQL(
+            """
+            CREATE TRIGGER fail_atomic_hide
+            BEFORE UPDATE OF is_deleted ON screenshots
+            WHEN NEW.id = $failingId AND NEW.is_deleted = 1
+            BEGIN
+                SELECT RAISE(ABORT, 'forced hide failure');
+            END
+            """.trimIndent(),
+        )
+
+        var threw = false
+        try {
+            dao.softDelete(ids, deletedAt = 456)
+        } catch (_: Throwable) {
+            threw = true
+        }
+
+        assertThat(threw).isTrue()
+        assertThat(dao.entityById(ids.first())?.isDeleted).isFalse()
+        assertThat(dao.entityById(ids[SQL_ID_CHUNK - 1])?.isDeleted).isFalse()
+        assertThat(dao.entityById(failingId)?.isDeleted).isFalse()
+        assertThat(dao.entityById(ids.last())?.isDeleted).isFalse()
+    }
+
+    @Test
+    fun `later restore chunk failure rolls back every earlier chunk`() = runTest {
+        val count = SQL_ID_CHUNK + 17
+        val ids = dao.insertDiscoveredAll(List(count) { entity(nextMediaStoreId++) })
+        dao.softDelete(ids, deletedAt = 789)
+        val failingId = ids[SQL_ID_CHUNK + 3]
+        database.openHelper.writableDatabase.execSQL(
+            """
+            CREATE TRIGGER fail_atomic_restore
+            BEFORE UPDATE OF is_deleted ON screenshots
+            WHEN NEW.id = $failingId AND NEW.is_deleted = 0
+            BEGIN
+                SELECT RAISE(ABORT, 'forced restore failure');
+            END
+            """.trimIndent(),
+        )
+
+        var threw = false
+        try {
+            dao.restore(ids)
+        } catch (_: Throwable) {
+            threw = true
+        }
+
+        assertThat(threw).isTrue()
+        assertThat(dao.entityById(ids.first())?.isDeleted).isTrue()
+        assertThat(dao.entityById(ids[SQL_ID_CHUNK - 1])?.isDeleted).isTrue()
+        assertThat(dao.entityById(failingId)?.isDeleted).isTrue()
+        assertThat(dao.entityById(ids.last())?.isDeleted).isTrue()
+    }
+
+    @Test
+    fun `lost confirmation staging beyond one chunk is recoverable and cannot expire`() = runTest {
+        val count = SQL_ID_CHUNK + 41
+        val ids = dao.insertDiscoveredAll(List(count) { entity(nextMediaStoreId++) })
+
+        assertThat(dao.stagePermanentConfirmation(ids)).isEqualTo(count)
+        assertThat(dao.entityById(ids.first())?.deletedAt).isEqualTo(CONFIRMATION_STAGED_AT)
+        assertThat(dao.entityById(ids[SQL_ID_CHUNK])?.deletedAt)
+            .isEqualTo(CONFIRMATION_STAGED_AT)
+        assertThat(dao.entityById(ids.last())?.deletedAt).isEqualTo(CONFIRMATION_STAGED_AT)
+        assertThat(dao.deletedBefore(Long.MAX_VALUE)).isEmpty()
+        assertThat(dao.restore(ids)).isEqualTo(0)
+        assertThat(dao.entityById(ids.first())?.deletedAt).isEqualTo(CONFIRMATION_STAGED_AT)
+
+        assertThat(dao.restoreConfirmationStaged(ids)).isEqualTo(count)
+        assertThat(dao.entityById(ids.first())?.isDeleted).isFalse()
+        assertThat(dao.entityById(ids[SQL_ID_CHUNK])?.isDeleted).isFalse()
+        assertThat(dao.entityById(ids.last())?.isDeleted).isFalse()
     }
 
     private suspend fun insertWithText(

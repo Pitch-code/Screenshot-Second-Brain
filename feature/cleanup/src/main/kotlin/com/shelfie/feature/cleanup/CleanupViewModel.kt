@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.shelfie.core.media.CleanupAnalyzer
 import com.shelfie.core.media.CleanupDeletionStart
 import com.shelfie.core.media.CleanupReport
+import com.shelfie.core.media.PermanentDeletionOutcome
 import com.shelfie.core.media.ScreenshotDeleter
 import com.shelfie.core.model.Screenshot
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -30,6 +31,9 @@ class CleanupViewModel @Inject constructor(
 
     /** Ids awaiting the system delete confirmation. */
     private var pendingIds: List<Long> = emptyList()
+
+    /** Confirmation staging whose safe restoration has not committed yet. */
+    private var pendingRestoreIds: List<Long> = emptyList()
 
     init {
         refresh()
@@ -85,8 +89,10 @@ class CleanupViewModel @Inject constructor(
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Throwable) {
-                runCatching { deleter.restore(ids) }
-                CleanupDeletionStart.Failed(error.message)
+                CleanupDeletionStart.Failed(
+                    outcome = PermanentDeletionOutcome(failedCount = ids.size),
+                    reason = error.message,
+                )
             }
 
             when (start) {
@@ -96,27 +102,48 @@ class CleanupViewModel @Inject constructor(
                 }
 
                 is CleanupDeletionStart.Completed -> {
-                    _state.update {
-                        it.copy(
-                            selectedIds = emptySet(),
-                            openGroup = null,
-                            lastMessage = completedWithoutConfirmationMessage(start),
-                        )
-                    }
+                    applyFinalizationOutcome(
+                        outcome = start.outcome,
+                        confirmedMediaDeletion = false,
+                    )
                     refresh()
                 }
 
                 is CleanupDeletionStart.Failed -> {
                     pendingIds = emptyList()
+                    _state.update { current ->
+                        current.copy(
+                            selectedIds = when {
+                                start.outcome.restoredRowIds.isNotEmpty() ->
+                                    start.outcome.restoredRowIds
+                                start.outcome.hiddenForRetryCount == 0 -> current.selectedIds
+                                else -> emptySet()
+                            },
+                            lastMessage = failureMessage(
+                                outcome = start.outcome,
+                                confirmedMediaDeletion = false,
+                            ),
+                        )
+                    }
+                    refresh()
+                }
+
+                is CleanupDeletionStart.RestorationPending -> {
+                    pendingIds = emptyList()
+                    pendingRestoreIds = start.rowIds
                     _state.update {
-                        it.copy(lastMessage = UiMessage.Text(R.string.cleanup_delete_failed))
+                        it.copy(
+                            selectedIds = emptySet(),
+                            restoreRetryAvailable = true,
+                            lastMessage = UiMessage.Text(R.string.cleanup_restore_failed),
+                        )
                     }
                     refresh()
                 }
 
                 CleanupDeletionStart.ConfirmationUnavailable -> {
-                    // beginCleanup already restored every row. Keep the selection so
-                    // the user can retry rather than making it look deleted.
+                    // beginCleanup restored every row. Keep the selection so the
+                    // user can retry rather than making it look deleted.
                     pendingIds = emptyList()
                     _state.update {
                         it.copy(
@@ -139,27 +166,85 @@ class CleanupViewModel @Inject constructor(
     }
 
     private fun completedWithoutConfirmationMessage(
-        result: CleanupDeletionStart.Completed,
-    ): UiMessage? = when {
-        result.pickerDeleted > 0 && result.indexOnlyRemoved > 0 -> UiMessage.Plural(
-            resId = R.plurals.cleanup_picker_deleted_media_removed,
-            quantity = result.pickerDeleted,
-            args = listOf(result.pickerDeleted, result.indexOnlyRemoved),
+        outcome: PermanentDeletionOutcome,
+    ): UiMessage? {
+        val permanentlyDeleted = outcome.permanentlyDeletedCount
+        val indexOnlyRemoved = outcome.indexOnlyRemovedCount
+        return when {
+            permanentlyDeleted > 0 && indexOnlyRemoved > 0 -> UiMessage.Plural(
+                resId = R.plurals.cleanup_picker_deleted_media_removed,
+                quantity = permanentlyDeleted,
+                args = listOf(permanentlyDeleted, indexOnlyRemoved),
+            )
+
+            permanentlyDeleted > 0 -> UiMessage.Plural(
+                resId = R.plurals.cleanup_picker_deleted,
+                quantity = permanentlyDeleted,
+                args = listOf(permanentlyDeleted),
+            )
+
+            indexOnlyRemoved > 0 -> UiMessage.Plural(
+                resId = R.plurals.cleanup_removed_index_only,
+                quantity = indexOnlyRemoved,
+                args = listOf(indexOnlyRemoved),
+            )
+
+            else -> null
+        }
+    }
+
+    private fun applyFinalizationOutcome(
+        outcome: PermanentDeletionOutcome,
+        confirmedMediaDeletion: Boolean,
+    ) {
+        pendingIds = emptyList()
+        pendingRestoreIds = emptyList()
+        _state.update {
+            it.copy(
+                selectedIds = outcome.restoredRowIds,
+                restoreRetryAvailable = false,
+                openGroup = it.openGroup.takeIf { outcome.restoredRowIds.isNotEmpty() },
+                lastMessage = if (outcome.isComplete) {
+                    if (confirmedMediaDeletion) {
+                        UiMessage.Plural(
+                            R.plurals.cleanup_deleted,
+                            outcome.removedCount,
+                            listOf(outcome.removedCount),
+                        )
+                    } else {
+                        completedWithoutConfirmationMessage(outcome)
+                    }
+                } else {
+                    failureMessage(outcome, confirmedMediaDeletion)
+                },
+            )
+        }
+    }
+
+    private fun failureMessage(
+        outcome: PermanentDeletionOutcome,
+        confirmedMediaDeletion: Boolean,
+    ): UiMessage = when {
+        outcome.removedCount > 0 -> UiMessage.Plural(
+            R.plurals.cleanup_partial_failure,
+            outcome.failedCount,
+            listOf(
+                outcome.removedCount,
+                outcome.failedCount,
+                outcome.hiddenForRetryCount,
+            ),
         )
 
-        result.pickerDeleted > 0 -> UiMessage.Plural(
-            resId = R.plurals.cleanup_picker_deleted,
-            quantity = result.pickerDeleted,
-            args = listOf(result.pickerDeleted),
+        confirmedMediaDeletion && outcome.hiddenForRetryCount > 0 ->
+            UiMessage.Text(R.string.cleanup_finalize_failed)
+
+        outcome.hiddenForRetryCount > 0 -> UiMessage.Plural(
+            R.plurals.cleanup_hidden_retry,
+            outcome.failedCount,
+            listOf(outcome.failedCount),
         )
 
-        result.indexOnlyRemoved > 0 -> UiMessage.Plural(
-            resId = R.plurals.cleanup_removed_index_only,
-            quantity = result.indexOnlyRemoved,
-            args = listOf(result.indexOnlyRemoved),
-        )
-
-        else -> null
+        else -> UiMessage.Text(R.string.cleanup_delete_failed)
     }
 
     /** The user accepted the system delete dialog. */
@@ -168,29 +253,58 @@ class CleanupViewModel @Inject constructor(
         if (ids.isEmpty()) return
 
         viewModelScope.launch {
+            val outcome = try {
+                deleter.finalizeDeletion(ids)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                PermanentDeletionOutcome(
+                    failedCount = ids.size,
+                    hiddenForRetryCount = ids.size,
+                    infrastructureFailure = error.message,
+                )
+            }
+            applyFinalizationOutcome(outcome, confirmedMediaDeletion = true)
+            refresh()
+        }
+    }
+
+    /** The user declined the system delete dialog, so restore the staged rows. */
+    fun onDeletionCancelled() {
+        val ids = pendingIds
+        if (ids.isEmpty()) return
+
+        viewModelScope.launch {
             try {
-                val removed = deleter.finalizeDeletion(ids)
+                val restored = deleter.restoreCancelledConfirmation(ids)
                 pendingIds = emptyList()
-                _state.update {
-                    it.copy(
-                        selectedIds = emptySet(),
-                        openGroup = null,
-                        lastMessage = UiMessage.Plural(
-                            R.plurals.cleanup_deleted,
-                            removed,
-                            listOf(removed),
-                        ),
-                    )
+                if (restored == ids.distinct().size) {
+                    pendingRestoreIds = emptyList()
+                    _state.update {
+                        it.copy(
+                            selectedIds = emptySet(),
+                            restoreRetryAvailable = false,
+                            lastMessage = null,
+                        )
+                    }
+                } else {
+                    pendingRestoreIds = ids
+                    _state.update {
+                        it.copy(
+                            restoreRetryAvailable = true,
+                            lastMessage = UiMessage.Text(R.string.cleanup_restore_failed),
+                        )
+                    }
                 }
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Throwable) {
                 pendingIds = emptyList()
+                pendingRestoreIds = ids
                 _state.update {
                     it.copy(
-                        selectedIds = emptySet(),
-                        openGroup = null,
-                        lastMessage = UiMessage.Text(R.string.cleanup_finalize_failed),
+                        restoreRetryAvailable = true,
+                        lastMessage = UiMessage.Text(R.string.cleanup_restore_failed),
                     )
                 }
             }
@@ -198,14 +312,30 @@ class CleanupViewModel @Inject constructor(
         }
     }
 
-    /** The user declined the system delete dialog, so restore the soft delete. */
-    fun onDeletionCancelled() {
-        val ids = pendingIds
-        pendingIds = emptyList()
+    fun retryPendingRestore() {
+        val ids = pendingRestoreIds
+        if (ids.isEmpty()) return
 
         viewModelScope.launch {
-            deleter.restore(ids)
-            _state.update { it.copy(selectedIds = emptySet(), lastMessage = null) }
+            try {
+                val restored = deleter.restoreCancelledConfirmation(ids)
+                if (restored == ids.distinct().size) {
+                    pendingRestoreIds = emptyList()
+                    _state.update {
+                        it.copy(restoreRetryAvailable = false, lastMessage = null)
+                    }
+                } else {
+                    _state.update {
+                        it.copy(lastMessage = UiMessage.Text(R.string.cleanup_restore_failed))
+                    }
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Throwable) {
+                _state.update {
+                    it.copy(lastMessage = UiMessage.Text(R.string.cleanup_restore_failed))
+                }
+            }
             refresh()
         }
     }
@@ -223,6 +353,7 @@ data class CleanupUiState(
     val openGroup: CleanupGroup? = null,
     val selectedIds: Set<Long> = emptySet(),
     val canDeleteFiles: Boolean = true,
+    val restoreRetryAvailable: Boolean = false,
     val lastMessage: UiMessage? = null,
 ) {
     /** Items in the currently open group, excluding any marked to keep. */

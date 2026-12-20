@@ -32,6 +32,7 @@ import com.shelfie.core.model.MediaAccess
 import com.shelfie.core.model.MediaFolder
 import com.shelfie.core.model.Screenshot
 import com.shelfie.core.model.ScreenshotCategory
+import com.shelfie.core.model.ScreenshotSource
 import com.shelfie.core.model.SearchQuery
 import com.shelfie.core.model.ShelfFilter
 import com.shelfie.core.model.ShelfSortOrder
@@ -495,9 +496,51 @@ class ScreenshotRepository @Inject constructor(
         else -> emptyList()
     }.map { it.toDomain() }
 
-    /** Ids of the live screenshots filed in any of these folders. */
+    /**
+     * Ids of live screenshots plus hidden confirmation/finalization retries in these
+     * folders. They must remain reachable after caller loss or a Room failure.
+     */
     suspend fun screenshotIdsInFolders(folderIds: List<Long>): List<Long> =
         if (folderIds.isEmpty()) emptyList() else dao.screenshotIdsInFolders(folderIds)
+
+    /**
+     * Finalizes screenshots before removing any owning folder row.
+     *
+     * A partial cross-store outcome is a hard gate: folders and their selection
+     * remain actionable for retry. If every screenshot is finalized, folder removal
+     * is attempted separately and reported rather than being mistaken for success.
+     */
+    suspend fun finalizeFolderDeletion(
+        folderIds: List<Long>,
+        screenshotIds: List<Long>,
+    ): FolderPermanentDeletionResult {
+        val outcome = try {
+            deleter.finalizeDeletion(screenshotIds)
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (error: Throwable) {
+            PermanentDeletionOutcome(
+                failedCount = screenshotIds.distinct().size,
+                hiddenForRetryCount = screenshotIds.distinct().size,
+                infrastructureFailure = error.message ?: error::class.simpleName,
+            )
+        }
+        if (!outcome.isComplete) {
+            return FolderPermanentDeletionResult.FinalizationFailed(outcome)
+        }
+
+        return try {
+            deleteFolders(folderIds)
+            FolderPermanentDeletionResult.Completed(outcome)
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (error: Throwable) {
+            FolderPermanentDeletionResult.FolderRemovalFailed(
+                outcome = outcome,
+                reason = error.message,
+            )
+        }
+    }
 
     /**
      * Deletes several folders, returning their screenshots to their categories.
@@ -628,22 +671,47 @@ class ScreenshotRepository @Inject constructor(
      * that as "everything was deleted" would clear the whole library on a transient
      * failure.
      */
-    private suspend fun pruneDeletedFiles(): Int {
+    private suspend fun pruneDeletedFiles(): PruneResult {
         val access = accessChecker.current()
 
         // Checked here as well as inside the decision, and not redundantly: without
         // this the next line would walk the device's entire image table before the
         // answer was thrown away.
-        if (access != MediaAccess.FULL) return 0
+        if (access != MediaAccess.FULL) return PruneResult()
 
         val liveIds = runCatching { mediaStore.queryAllImageIds() }.getOrDefault(emptySet())
         val known = runCatching { dao.allMediaStoreIds() }.getOrDefault(emptyList())
 
-        val missing = ReconcileDecisions.idsToRemove(access, liveIds, known)
-        if (missing.isEmpty()) return 0
+        // A confirmation-staged MediaStore row has an unknown system outcome after
+        // process loss. Restore it only when a full MediaStore query proves the file
+        // still exists. Missing staged rows remain hidden and are pruned below, so a
+        // confirmed deletion can never flash back into visibility.
+        val stagedRestored = if (liveIds.isNotEmpty()) {
+            val restorableIds = runCatching { dao.confirmationStagedRows() }
+                .getOrDefault(emptyList())
+                .filter { row ->
+                    row.source == ScreenshotSource.MEDIA_STORE &&
+                        row.mediaStoreId in liveIds
+                }
+                .map { it.id }
+            runCatching { dao.restoreConfirmationStaged(restorableIds) }.getOrDefault(0)
+        } else {
+            0
+        }
 
-        return runCatching { dao.removeByMediaStoreIds(missing) }.getOrDefault(0)
+        val missing = ReconcileDecisions.idsToRemove(access, liveIds, known)
+        val removed = if (missing.isEmpty()) {
+            0
+        } else {
+            runCatching { dao.removeByMediaStoreIds(missing) }.getOrDefault(0)
+        }
+        return PruneResult(removed = removed, stagingRestored = stagedRestored)
     }
+
+    private data class PruneResult(
+        val removed: Int = 0,
+        val stagingRestored: Int = 0,
+    )
 
     /** Records a diagnostic message against one screenshot. */
     suspend fun recordError(id: Long, message: String) = dao.setLastError(id, message)
@@ -667,11 +735,11 @@ class ScreenshotRepository @Inject constructor(
         // ever added, so a user who deleted screenshots from their gallery and
         // pressed refresh saw nothing happen — the app had no way to notice a
         // deletion outside the six-hourly reconcile.
-        val removed = pruneDeletedFiles()
+        val prune = pruneDeletedFiles()
 
         RescanResult.Completed(
             added = (after - before).coerceAtLeast(0),
-            removed = removed,
+            removed = prune.removed,
         )
     }.getOrElse { error ->
         // Cancellation is not a failure to report; it means the screen went away.
@@ -729,22 +797,46 @@ class ScreenshotRepository @Inject constructor(
      * is only "skipped" when it performed no local expiry either.
      */
     suspend fun reconcile(nowSeconds: Long = System.currentTimeMillis() / 1000): ReconcileReport {
-        val purged = deleter.purgeExpired(nowSeconds - RECOVERY_WINDOW_SECONDS)
+        // Expiry is deliberately outcome-based. A failed private-file deletion is
+        // retained for retry but cannot prevent full discovery or missing-file prune.
+        val expiry = deleter.purgeExpired(nowSeconds - RECOVERY_WINDOW_SECONDS)
+        val expiryFailureCount = expiry.failedCount +
+            if (expiry.infrastructureFailure != null && expiry.failedCount == 0) 1 else 0
 
         if (!accessChecker.canReadAnyMedia()) {
-            if (purged == 0) return ReconcileReport.Skipped
+            if (
+                expiry.removedCount == 0 &&
+                expiryFailureCount == 0 &&
+                expiry.restoredRowIds.isEmpty()
+            ) {
+                return ReconcileReport.Skipped
+            }
 
             preferences.setLastReconcileAt(nowSeconds)
-            return ReconcileReport.Completed(discovered = 0, pruned = 0, purged = purged)
+            return ReconcileReport.Completed(
+                discovered = 0,
+                pruned = 0,
+                purged = expiry.removedCount,
+                purgeFailed = expiryFailureCount,
+                purgeHidden = expiry.hiddenForRetryCount,
+                stagingRestored = expiry.restoredRowIds.size,
+            )
         }
 
         // Full scan, not watermark-based: this is the safety net that finds
-        // anything earlier passes missed.
+        // anything earlier passes missed. It always runs, even after partial expiry.
         val discovered = discoverAll()
-        val pruned = pruneDeletedFiles()
+        val prune = pruneDeletedFiles()
 
         preferences.setLastReconcileAt(nowSeconds)
-        return ReconcileReport.Completed(discovered = discovered, pruned = pruned, purged = purged)
+        return ReconcileReport.Completed(
+            discovered = discovered,
+            pruned = prune.removed,
+            purged = expiry.removedCount,
+            purgeFailed = expiryFailureCount,
+            purgeHidden = expiry.hiddenForRetryCount,
+            stagingRestored = expiry.restoredRowIds.size + prune.stagingRestored,
+        )
     }
 
     /**
@@ -834,9 +926,32 @@ sealed interface RuleEditResult {
     data object NotFound : RuleEditResult
 }
 
+sealed interface FolderPermanentDeletionResult {
+    data class Completed(
+        val outcome: PermanentDeletionOutcome,
+    ) : FolderPermanentDeletionResult
+
+    data class FinalizationFailed(
+        val outcome: PermanentDeletionOutcome,
+    ) : FolderPermanentDeletionResult
+
+    data class FolderRemovalFailed(
+        val outcome: PermanentDeletionOutcome,
+        val reason: String?,
+    ) : FolderPermanentDeletionResult
+}
+
 sealed interface ReconcileReport {
     data object Skipped : ReconcileReport
-    data class Completed(val discovered: Int, val pruned: Int, val purged: Int) : ReconcileReport
+
+    data class Completed(
+        val discovered: Int,
+        val pruned: Int,
+        val purged: Int,
+        val purgeFailed: Int = 0,
+        val purgeHidden: Int = 0,
+        val stagingRestored: Int = 0,
+    ) : ReconcileReport
 }
 
 /**

@@ -5,6 +5,9 @@ import androidx.lifecycle.viewModelScope
 import androidx.paging.PagingData
 import androidx.paging.cachedIn
 import com.shelfie.core.designsystem.component.ShelfChip
+import com.shelfie.core.designsystem.component.UiMessage
+import com.shelfie.core.media.FolderPermanentDeletionResult
+import com.shelfie.core.media.PermanentDeletionOutcome
 import com.shelfie.core.media.PermanentDeletionPreparation
 import com.shelfie.core.media.ScreenshotDeleter
 import com.shelfie.core.media.ScreenshotRepository
@@ -15,6 +18,7 @@ import com.shelfie.core.model.Screenshot
 import com.shelfie.core.model.ShelfFilter
 import com.shelfie.core.model.ShelfSortOrder
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.Flow
@@ -180,6 +184,21 @@ class SearchViewModel @Inject constructor(
     private val _folderDeletePrompt = MutableStateFlow<FolderDeletePrompt?>(null)
     val folderDeletePrompt: StateFlow<FolderDeletePrompt?> = _folderDeletePrompt
 
+    /** Localized destructive-folder feedback consumed by Find's existing SnackbarHost. */
+    private val _folderDeletionFeedback = MutableStateFlow<UiMessage?>(null)
+    val folderDeletionFeedback: StateFlow<UiMessage?> = _folderDeletionFeedback
+
+    private data class PendingFolderDeletion(
+        val folderIds: List<Long>,
+        val screenshotIds: List<Long>,
+        val prompt: FolderDeletePrompt,
+        val systemMediaDeletionConfirmed: Boolean,
+        val restorationPending: Boolean = false,
+    )
+
+    /** Preserved across partial finalization so the exact hidden ids remain retryable. */
+    private var pendingPermanentDelete: PendingFolderDeletion? = null
+
     fun onFolderLongPress(folderId: Long) {
         selectedFolderIds.update { it + folderId }
     }
@@ -213,9 +232,15 @@ class SearchViewModel @Inject constructor(
             // to confirm a permanent deletion without being able to say what it covers
             // is worse than appearing not to respond, and this is a local indexed
             // read — if it fails, the folder list on screen is not trustworthy either.
-            val affected = runCatching { repository.screenshotIdsInFolders(folderIds) }
-                .getOrNull()
-                ?: return@launch
+            val affected = try {
+                repository.screenshotIdsInFolders(folderIds)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Throwable) {
+                _folderDeletionFeedback.value =
+                    UiMessage.Text(R.string.find_folder_read_failed)
+                return@launch
+            }
 
             _folderDeletePrompt.value = FolderDeletePrompt(
                 // Snapshotted alongside the count so the title and the body can never
@@ -244,6 +269,17 @@ class SearchViewModel @Inject constructor(
         _folderDeletePrompt.value = null
         if (ids.isEmpty()) return
 
+        pendingPermanentDelete?.takeIf { pending ->
+            pending.folderIds.any { it in ids }
+        }?.let { pending ->
+            // A partial destructive operation may already have removed files. Do not
+            // discard its exact retry ids by switching to folder-only deletion.
+            _folderDeletePrompt.value = pending.prompt
+            _folderDeletionFeedback.value =
+                UiMessage.Text(R.string.find_folder_retry_required)
+            return
+        }
+
         viewModelScope.launch {
             runCatching { repository.deleteFolders(ids) }
             leaveDeletedFolders(ids)
@@ -269,72 +305,238 @@ class SearchViewModel @Inject constructor(
      */
     fun onDeleteFoldersAndScreenshots(launch: (IntentSender) -> Unit) {
         val folderIds = selectedFolderIds.value.toList()
+        val requestedPrompt = _folderDeletePrompt.value
         _folderDeletePrompt.value = null
         if (folderIds.isEmpty()) return
 
+        // A previous partial result retains the exact ids, including hidden rows.
+        // Retrying it must not ask Android to delete already-deleted media again.
+        val retry = pendingPermanentDelete
+        if (retry != null && retry.folderIds.toSet() == folderIds.toSet()) {
+            if (retry.restorationPending) {
+                retryPendingFolderRestore()
+            } else {
+                finalizePendingFolderDeletion()
+            }
+            return
+        }
+
         viewModelScope.launch {
-            val screenshotIds = runCatching { repository.screenshotIdsInFolders(folderIds) }
-                .getOrNull()
-                ?: return@launch
+            val screenshotIds = try {
+                repository.screenshotIdsInFolders(folderIds)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Throwable) {
+                _folderDeletePrompt.value = requestedPrompt ?: FolderDeletePrompt(
+                    folderCount = folderIds.size,
+                    screenshotCount = 0,
+                )
+                _folderDeletionFeedback.value =
+                    UiMessage.Text(R.string.find_folder_delete_failed)
+                return@launch
+            }
+            val prompt = FolderDeletePrompt(
+                folderCount = folderIds.size,
+                screenshotCount = screenshotIds.size,
+            )
 
             if (screenshotIds.isEmpty()) {
-                // Nothing inside, so there is nothing to ask about.
-                runCatching { repository.deleteFolders(folderIds) }
-                leaveDeletedFolders(folderIds)
-                selectedFolderIds.value = emptySet()
+                try {
+                    repository.deleteFolders(folderIds)
+                    leaveDeletedFolders(folderIds)
+                    selectedFolderIds.value = emptySet()
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: Throwable) {
+                    _folderDeletePrompt.value = prompt
+                    _folderDeletionFeedback.value =
+                        UiMessage.Text(R.string.find_folder_remove_failed)
+                }
                 return@launch
             }
 
-            when (val preparation = deleter.preparePermanentDeletion(screenshotIds)) {
+            // Stage every row atomically before Android can remove a file. A cancel
+            // restores this ordinary hidden state; a confirmation finalizes it.
+            when (val preparation = deleter.stagePermanentDeletion(screenshotIds)) {
                 is PermanentDeletionPreparation.ConfirmationRequired -> {
-                    pendingPermanentDelete = folderIds to preparation.rowIds
+                    pendingPermanentDelete = PendingFolderDeletion(
+                        folderIds = folderIds,
+                        screenshotIds = preparation.rowIds,
+                        prompt = prompt,
+                        systemMediaDeletionConfirmed = false,
+                    )
                     launch(preparation.intentSender)
                 }
 
                 is PermanentDeletionPreparation.NoConfirmationRequired -> {
-                    // Picker copies are ours to delete. On Android 10 and below,
-                    // MediaStore files remain on disk while their Shelfie rows are
-                    // permanently removed, matching the documented index-only policy.
-                    pendingPermanentDelete = folderIds to preparation.rowIds
-                    onPermanentDeleteConfirmed()
+                    pendingPermanentDelete = PendingFolderDeletion(
+                        folderIds = folderIds,
+                        screenshotIds = preparation.rowIds,
+                        prompt = prompt,
+                        systemMediaDeletionConfirmed = false,
+                    )
+                    finalizePendingFolderDeletion()
                 }
 
                 is PermanentDeletionPreparation.Unavailable -> {
-                    // Nothing changed. Keep the folder selection so the user can retry.
-                    pendingPermanentDelete = null
+                    if (preparation.reconciliationPending) {
+                        try {
+                            repository.reconcile()
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (_: Throwable) {
+                            // Keep the unknown rows staged and hidden. A later retry
+                            // or scheduled reconcile can resolve them safely.
+                        }
+                        pendingPermanentDelete = null
+                        _folderDeletePrompt.value = prompt
+                        _folderDeletionFeedback.value =
+                            UiMessage.Text(R.string.find_folder_reconciliation_pending)
+                    } else {
+                        pendingPermanentDelete = if (preparation.restorationPending) {
+                            PendingFolderDeletion(
+                                folderIds = folderIds,
+                                screenshotIds = preparation.rowIds,
+                                prompt = prompt,
+                                systemMediaDeletionConfirmed = false,
+                                restorationPending = true,
+                            )
+                        } else {
+                            null
+                        }
+                        _folderDeletePrompt.value = prompt
+                        _folderDeletionFeedback.value = UiMessage.Text(
+                            if (preparation.restorationPending) {
+                                R.string.find_folder_restore_failed
+                            } else {
+                                R.string.find_folder_confirmation_unavailable
+                            },
+                        )
+                    }
                 }
 
                 PermanentDeletionPreparation.NothingToDelete -> {
-                    runCatching { repository.deleteFolders(folderIds) }
-                    leaveDeletedFolders(folderIds)
-                    selectedFolderIds.value = emptySet()
+                    try {
+                        repository.deleteFolders(folderIds)
+                        leaveDeletedFolders(folderIds)
+                        selectedFolderIds.value = emptySet()
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (_: Throwable) {
+                        _folderDeletePrompt.value = prompt
+                        _folderDeletionFeedback.value =
+                            UiMessage.Text(R.string.find_folder_remove_failed)
+                    }
                 }
             }
         }
     }
 
-    /** Held between issuing the system request and its result coming back. */
-    private var pendingPermanentDelete: Pair<List<Long>, List<Long>>? = null
-
     fun onPermanentDeleteConfirmed() {
-        val (folderIds, screenshotIds) = pendingPermanentDelete ?: return
-        pendingPermanentDelete = null
+        val pending = pendingPermanentDelete ?: return
+        pendingPermanentDelete = pending.copy(
+            systemMediaDeletionConfirmed = true,
+            restorationPending = false,
+        )
+        finalizePendingFolderDeletion()
+    }
+
+    private fun finalizePendingFolderDeletion() {
+        val pending = pendingPermanentDelete ?: return
+        _folderDeletePrompt.value = null
 
         viewModelScope.launch {
-            // finalizeDeletion always removes picker-owned files before their rows.
-            // For a confirmed Android request, MediaStore files are already gone. On
-            // Android 10 and below only the MediaStore index rows are removed, because
-            // Shelfie deliberately does not request broad write access.
-            runCatching { deleter.finalizeDeletion(screenshotIds) }
-            runCatching { repository.deleteFolders(folderIds) }
-            leaveDeletedFolders(folderIds)
-            selectedFolderIds.value = emptySet()
+            when (
+                val result = repository.finalizeFolderDeletion(
+                    folderIds = pending.folderIds,
+                    screenshotIds = pending.screenshotIds,
+                )
+            ) {
+                is FolderPermanentDeletionResult.Completed -> {
+                    pendingPermanentDelete = null
+                    leaveDeletedFolders(pending.folderIds)
+                    selectedFolderIds.value = emptySet()
+                }
+
+                is FolderPermanentDeletionResult.FinalizationFailed -> {
+                    // Keep the folders, selection, and exact original ids. Hidden
+                    // DB-after-file failures therefore remain directly retryable.
+                    pendingPermanentDelete = pending
+                    _folderDeletePrompt.value = pending.prompt
+                    _folderDeletionFeedback.value = folderFinalizationFailureMessage(
+                        outcome = result.outcome,
+                        confirmedMediaDeletion = pending.systemMediaDeletionConfirmed,
+                    )
+                }
+
+                is FolderPermanentDeletionResult.FolderRemovalFailed -> {
+                    pendingPermanentDelete = pending
+                    _folderDeletePrompt.value = pending.prompt
+                    _folderDeletionFeedback.value =
+                        UiMessage.Text(R.string.find_folder_remove_failed)
+                }
+            }
         }
     }
 
+    private fun folderFinalizationFailureMessage(
+        outcome: PermanentDeletionOutcome,
+        confirmedMediaDeletion: Boolean,
+    ): UiMessage = when {
+        confirmedMediaDeletion && outcome.hiddenForRetryCount > 0 ->
+            UiMessage.Text(R.string.find_folder_index_finalize_failed)
+
+        outcome.removedCount > 0 -> UiMessage.Plural(
+            R.plurals.find_folder_partial_delete_failed,
+            outcome.failedCount,
+            listOf(outcome.removedCount, outcome.failedCount),
+        )
+
+        else -> UiMessage.Text(R.string.find_folder_delete_failed)
+    }
+
     fun onPermanentDeleteCancelled() {
-        // Nothing to undo: by design nothing was changed before the system asked.
-        pendingPermanentDelete = null
+        val pending = pendingPermanentDelete ?: return
+        val restoration = pending.copy(restorationPending = true)
+        pendingPermanentDelete = restoration
+        restorePendingFolderDeletion(restoration, reopenAfterSuccess = false)
+    }
+
+    private fun retryPendingFolderRestore() {
+        val pending = pendingPermanentDelete?.takeIf { it.restorationPending } ?: return
+        restorePendingFolderDeletion(pending, reopenAfterSuccess = true)
+    }
+
+    private fun restorePendingFolderDeletion(
+        pending: PendingFolderDeletion,
+        reopenAfterSuccess: Boolean,
+    ) {
+        viewModelScope.launch {
+            try {
+                val restored = deleter.restoreCancelledConfirmation(pending.screenshotIds)
+                if (restored == pending.screenshotIds.distinct().size) {
+                    pendingPermanentDelete = null
+                    _folderDeletePrompt.value = pending.prompt.takeIf { reopenAfterSuccess }
+                    _folderDeletionFeedback.value = null
+                } else {
+                    pendingPermanentDelete = pending.copy(restorationPending = true)
+                    _folderDeletePrompt.value = pending.prompt
+                    _folderDeletionFeedback.value =
+                        UiMessage.Text(R.string.find_folder_restore_failed)
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Throwable) {
+                pendingPermanentDelete = pending.copy(restorationPending = true)
+                _folderDeletePrompt.value = pending.prompt
+                _folderDeletionFeedback.value =
+                    UiMessage.Text(R.string.find_folder_restore_failed)
+            }
+        }
+    }
+
+    fun onFolderDeletionFeedbackShown() {
+        _folderDeletionFeedback.value = null
     }
 
     /** Stops browsing a folder that has just ceased to exist. */

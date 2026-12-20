@@ -38,6 +38,18 @@
     <string name="find_folder_delete_confirm_empty">Delete folder</string>
     <string name="find_folder_delete_keep">Keep screenshots, delete folder</string>
     <string name="find_folder_delete_cancel">Cancel</string>
+    <string name="find_folder_confirmation_unavailable">Android’s delete confirmation could not be opened. The folders and screenshots were kept.</string>
+    <string name="find_folder_read_failed">Shelfie could not read the selected folders. The selection was kept; try again.</string>
+    <string name="find_folder_reconciliation_pending">Shelfie safely checked an interrupted deletion. Files whose state is still unknown remain hidden; review the folder and retry.</string>
+    <string name="find_folder_delete_failed">Shelfie could not finish deleting these screenshots. The folders and failed items were kept so you can retry.</string>
+    <string name="find_folder_retry_required">Shelfie has already started this permanent deletion. Retry it before choosing a different folder action.</string>
+    <plurals name="find_folder_partial_delete_failed">
+        <item quantity="one">Deleted %1$d. Shelfie could not finish 1 screenshot. The folders were kept so you can retry.</item>
+        <item quantity="other">Deleted %1$d. Shelfie could not finish %2$d screenshots. The folders were kept so you can retry.</item>
+    </plurals>
+    <string name="find_folder_index_finalize_failed">The media files were deleted, but Shelfie could not finish its index. The broken rows remain hidden and the folders stay selected for retry.</string>
+    <string name="find_folder_remove_failed">The screenshots were handled, but Shelfie could not remove the folders. The folders stay selected so you can retry.</string>
+    <string name="find_folder_restore_failed">Nothing was deleted, but Shelfie could not restore the staged rows yet. The folders stay selected for retry.</string>
 
     <string name="search_no_results_title">No matches for \"%1$s\"</string>
     <string name="search_no_results_body">Older screenshots finish indexing while your phone is idle and charging, so try again later if it was a while ago.</string>

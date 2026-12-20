@@ -332,7 +332,12 @@ interface ScreenshotDao {
     suspend fun requeueStaleInProgress(): Int
 
     /**
-     * Ids of the live screenshots filed in any of these folders.
+     * Ids of actionable screenshots filed in any of these folders.
+     *
+     * Live rows preserve the folder dialog's existing count. Pending permanent and
+     * confirmation-staged rows are included even though hidden, because destructive
+     * folder deletion must be able to retry/restore state after caller loss.
+     * Ordinary undo-retention rows are not pulled into a separate destructive action.
      *
      * Not chunked, unlike the screenshot-id queries: the parameter list here is
      * folders the user created by hand, which is a number in the low tens, nowhere
@@ -341,7 +346,14 @@ interface ScreenshotDao {
     @Query(
         """
         SELECT id FROM screenshots
-        WHERE folder_id IN (:folderIds) AND is_deleted = 0
+        WHERE folder_id IN (:folderIds)
+          AND (
+            is_deleted = 0
+            OR deleted_at IN (
+              $PERMANENT_DELETION_PENDING_AT,
+              $CONFIRMATION_STAGED_AT
+            )
+          )
         """,
     )
     suspend fun screenshotIdsInFolders(folderIds: List<Long>): List<Long>
@@ -502,39 +514,243 @@ interface ScreenshotDao {
     )
     suspend fun setCategory(id: Long, category: ScreenshotCategory)
 
-    @Query("UPDATE screenshots SET is_deleted = 1, deleted_at = :deletedAt WHERE id IN (:ids)")
-    suspend fun softDelete(ids: List<Long>, deletedAt: Long)
+    /** Low-level chunk primitive. Use [softDelete] for caller-owned id lists. */
+    @Query(
+        """
+        UPDATE screenshots
+        SET is_deleted = 1, deleted_at = :deletedAt
+        WHERE id IN (:ids)
+          AND (
+            deleted_at IS NULL
+            OR deleted_at NOT IN (
+              $LEGACY_MEDIA_TOMBSTONE_DELETED_AT,
+              $PERMANENT_DELETION_PENDING_AT,
+              $CONFIRMATION_STAGED_AT
+            )
+          )
+        """,
+    )
+    suspend fun softDeleteChunk(ids: List<Long>, deletedAt: Long): Int
 
-    @Query("UPDATE screenshots SET is_deleted = 0, deleted_at = NULL WHERE id IN (:ids)")
-    suspend fun restore(ids: List<Long>)
+    /**
+     * Hides the complete logical selection in one Room transaction.
+     *
+     * Chunking stays below old SQLite parameter limits. The enclosing transaction is
+     * equally important: cancellation or a failing later chunk rolls every earlier
+     * chunk back, so a large selection can never become partially hidden.
+     */
+    @Transaction
+    suspend fun softDelete(ids: List<Long>, deletedAt: Long): Int {
+        var updated = 0
+        ids.distinct().chunked(SQL_ID_CHUNK).forEach { chunk ->
+            updated += softDeleteChunk(chunk, deletedAt)
+        }
+        return updated
+    }
 
-    /** Rows whose hidden retention period has elapsed, used before file cleanup. */
+    /**
+     * Durable state used while a permanent operation waits for Android confirmation.
+     * It is excluded from expiry and restored by maintenance if caller state is lost.
+     */
+    @Query(
+        """
+        UPDATE screenshots
+        SET is_deleted = 1, deleted_at = $CONFIRMATION_STAGED_AT
+        WHERE id IN (:ids)
+          AND (
+            deleted_at IS NULL
+            OR deleted_at NOT IN (
+              $LEGACY_MEDIA_TOMBSTONE_DELETED_AT,
+              $PERMANENT_DELETION_PENDING_AT
+            )
+          )
+        """,
+    )
+    suspend fun stagePermanentConfirmationChunk(ids: List<Long>): Int
+
+    @Transaction
+    suspend fun stagePermanentConfirmation(ids: List<Long>): Int {
+        var updated = 0
+        ids.distinct().chunked(SQL_ID_CHUNK).forEach { chunk ->
+            updated += stagePermanentConfirmationChunk(chunk)
+        }
+        return updated
+    }
+
     @Query(
         """
         SELECT * FROM screenshots
-        WHERE is_deleted = 1 AND deleted_at < :threshold
+        WHERE is_deleted = 1 AND deleted_at = $CONFIRMATION_STAGED_AT
+        ORDER BY id
+        """,
+    )
+    suspend fun confirmationStagedRows(): List<ScreenshotEntity>
+
+    @Query(
+        """
+        UPDATE screenshots
+        SET is_deleted = 0, deleted_at = NULL
+        WHERE id IN (:ids) AND deleted_at = $CONFIRMATION_STAGED_AT
+        """,
+    )
+    suspend fun restoreConfirmationStagedChunk(ids: List<Long>): Int
+
+    @Transaction
+    suspend fun restoreConfirmationStaged(ids: List<Long>): Int {
+        var updated = 0
+        ids.distinct().chunked(SQL_ID_CHUNK).forEach { chunk ->
+            updated += restoreConfirmationStagedChunk(chunk)
+        }
+        return updated
+    }
+
+    /** Low-level chunk primitive. Permanent deletion states are never undoable. */
+    @Query(
+        """
+        UPDATE screenshots
+        SET is_deleted = 0, deleted_at = NULL
+        WHERE id IN (:ids)
+          AND deleted_at NOT IN (
+            $LEGACY_MEDIA_TOMBSTONE_DELETED_AT,
+            $PERMANENT_DELETION_PENDING_AT,
+            $CONFIRMATION_STAGED_AT
+          )
+        """,
+    )
+    suspend fun restoreChunk(ids: List<Long>): Int
+
+    /** Atomically restores every ordinary retained row in [ids]. */
+    @Transaction
+    suspend fun restore(ids: List<Long>): Int {
+        var updated = 0
+        ids.distinct().chunked(SQL_ID_CHUNK).forEach { chunk ->
+            updated += restoreChunk(chunk)
+        }
+        return updated
+    }
+
+    /** Marks rows non-restorable before crossing a filesystem or confirmed-media boundary. */
+    @Query(
+        """
+        UPDATE screenshots
+        SET is_deleted = 1, deleted_at = $PERMANENT_DELETION_PENDING_AT
+        WHERE id IN (:ids)
+          AND (deleted_at IS NULL OR deleted_at != $LEGACY_MEDIA_TOMBSTONE_DELETED_AT)
+        """,
+    )
+    suspend fun markPermanentDeletionPendingChunk(ids: List<Long>): Int
+
+    @Transaction
+    suspend fun markPermanentDeletionPending(ids: List<Long>): Int {
+        var updated = 0
+        ids.distinct().chunked(SQL_ID_CHUNK).forEach { chunk ->
+            updated += markPermanentDeletionPendingChunk(chunk)
+        }
+        return updated
+    }
+
+    /**
+     * Restores only rows in the internal pending-finalization state.
+     *
+     * Callers use this after proving the picker file was not removed, or before any
+     * external side effect occurred. Generic undo cannot restore this state.
+     */
+    @Query(
+        """
+        UPDATE screenshots
+        SET is_deleted = 0, deleted_at = NULL
+        WHERE id IN (:ids) AND deleted_at = $PERMANENT_DELETION_PENDING_AT
+        """,
+    )
+    suspend fun restorePermanentDeletionPendingChunk(ids: List<Long>): Int
+
+    @Transaction
+    suspend fun restorePermanentDeletionPending(ids: List<Long>): Int {
+        var updated = 0
+        ids.distinct().chunked(SQL_ID_CHUNK).forEach { chunk ->
+            updated += restorePermanentDeletionPendingChunk(chunk)
+        }
+        return updated
+    }
+
+    @Query(
+        """
+        SELECT id FROM screenshots
+        WHERE id IN (:ids) AND source = 'MEDIA_STORE'
+        """,
+    )
+    suspend fun mediaStoreRowIds(ids: List<Long>): List<Long>
+
+    @Query(
+        """
+        UPDATE screenshots
+        SET uri = '',
+            display_name = '',
+            relative_path = '',
+            date_added = 0,
+            size_bytes = 0,
+            width = 0,
+            height = 0,
+            index_state = 'SKIPPED',
+            category = 'NOT_SORTED',
+            category_confidence = 0,
+            category_source = 'UNSORTED',
+            matched_rule_id = NULL,
+            classifier_version = 0,
+            category_score = 0,
+            category_margin = 0,
+            primary_value = NULL,
+            primary_action = NULL,
+            perceptual_hash = NULL,
+            blur_score = NULL,
+            indexed_at = NULL,
+            attempt_count = 0,
+            is_deleted = 1,
+            deleted_at = $LEGACY_MEDIA_TOMBSTONE_DELETED_AT,
+            local_thumbnail_path = NULL,
+            last_error = NULL,
+            folder_id = NULL
+        WHERE id IN (:ids) AND source = 'MEDIA_STORE'
+        """,
+    )
+    suspend fun markLegacyMediaTombstoneChunk(ids: List<Long>): Int
+
+    /**
+     * Converts legacy index-only removals into durable conflict tombstones.
+     *
+     * The unique MediaStore id remains, so discovery's conflict-ignore insert cannot
+     * resurrect a file Android 10 and below could not delete. Standalone OCR is
+     * removed in this same transaction. Missing-file pruning may later remove the
+     * minimal row once MediaStore no longer reports the underlying file.
+     */
+    @Transaction
+    suspend fun markLegacyMediaTombstones(ids: List<Long>): Int {
+        var updated = 0
+        ids.distinct().chunked(SQL_ID_CHUNK).forEach { requestedChunk ->
+            val mediaIds = mediaStoreRowIds(requestedChunk)
+            if (mediaIds.isNotEmpty()) {
+                deleteTextFor(mediaIds)
+                updated += markLegacyMediaTombstoneChunk(mediaIds)
+            }
+        }
+        return updated
+    }
+
+    /** Rows eligible for expiry or for retrying interrupted permanent finalization. */
+    @Query(
+        """
+        SELECT * FROM screenshots
+        WHERE is_deleted = 1
+          AND deleted_at != $LEGACY_MEDIA_TOMBSTONE_DELETED_AT
+          AND deleted_at != $CONFIRMATION_STAGED_AT
+          AND (
+            deleted_at = $PERMANENT_DELETION_PENDING_AT
+            OR deleted_at < :threshold
+          )
         ORDER BY id
         """,
     )
     suspend fun deletedBefore(threshold: Long): List<ScreenshotEntity>
-
-    /**
-     * Permanently removes rows whose retention period elapsed, including their
-     * standalone FTS data. The whole multi-chunk operation is one transaction, so
-     * observers can never see a screenshot disappear while its OCR text survives.
-     */
-    @Transaction
-    suspend fun purgeDeletedBefore(threshold: Long): Int {
-        val ids = deletedBefore(threshold).map { it.id }
-        if (ids.isEmpty()) return 0
-
-        var removed = 0
-        ids.chunked(SQL_ID_CHUNK).forEach { chunk ->
-            deleteTextFor(chunk)
-            removed += deleteScreenshotRows(chunk)
-        }
-        return removed
-    }
 
     /** Row ids for a set of MediaStore ids, so their text can be removed too. */
     @Query("SELECT id FROM screenshots WHERE media_store_id IN (:mediaStoreIds)")
@@ -1228,6 +1444,25 @@ const val MAX_INDEX_ATTEMPTS = 3
  * the older limit, so the same code is safe on every supported release.
  */
 const val SQL_ID_CHUNK = 500
+
+/**
+ * Durable policy marker for MediaStore files Shelfie cannot delete on Android 10
+ * and below. The row's unique media_store_id deliberately survives discovery and
+ * expiry until missing-file pruning proves the underlying file is gone.
+ */
+const val LEGACY_MEDIA_TOMBSTONE_DELETED_AT = 9_223_372_036_854_775_807L
+
+/**
+ * Durable non-restorable state used before deleting a picker file, and while Room
+ * cleanup retries after an external file has already gone.
+ */
+const val PERMANENT_DELETION_PENDING_AT = 9_223_372_036_854_775_806L
+
+/**
+ * Durable, non-expiring state for rows hidden while Android confirmation is pending.
+ * Maintenance restores this state if cancellation/process loss drops caller ids.
+ */
+const val CONFIRMATION_STAGED_AT = 9_223_372_036_854_775_805L
 
 /** Aggregate counts used by the shelf's indexing progress banner. */
 data class IndexProgressCounts(
