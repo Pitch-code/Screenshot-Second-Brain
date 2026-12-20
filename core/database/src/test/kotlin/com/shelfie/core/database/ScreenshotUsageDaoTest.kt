@@ -60,11 +60,13 @@ class ScreenshotUsageDaoTest {
         assertThat(saved.reminderAt).isEqualTo(9_000)
         assertThat(dao.persistedReminders().map { it.id }).containsExactly(id)
 
-        // A replaced worker cannot clear the current timestamp.
+        // A replaced worker cannot claim or clear the current timestamp.
+        assertThat(dao.reminderMatches(id, 8_000)).isFalse()
+        assertThat(dao.reminderMatches(id, 9_000)).isTrue()
         assertThat(dao.clearReminderIfMatches(id, 8_000)).isEqualTo(0)
         assertThat(dao.entityById(id)!!.reminderAt).isEqualTo(9_000)
-        assertThat(dao.claimReminderForDelivery(id, 9_000)).isEqualTo(1)
-        assertThat(dao.claimReminderForDelivery(id, 9_000)).isEqualTo(0)
+        assertThat(dao.clearReminderIfMatches(id, 9_000)).isEqualTo(1)
+        assertThat(dao.reminderMatches(id, 9_000)).isFalse()
 
         assertThat(dao.setUserNote(id, null)).isEqualTo(1)
         assertThat(dao.setKept(id, false)).isEqualTo(1)

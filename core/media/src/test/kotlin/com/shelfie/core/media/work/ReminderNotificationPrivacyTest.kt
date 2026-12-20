@@ -5,6 +5,7 @@ import android.app.PendingIntent
 import android.content.Intent
 import androidx.core.app.NotificationCompat
 import com.google.common.truth.Truth.assertThat
+import com.shelfie.core.media.EXTRA_SCREENSHOT_ID
 import com.shelfie.core.media.R
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -54,8 +55,19 @@ class ReminderNotificationPrivacyTest {
         assertThat(notification.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
             .isEqualTo(content.text)
         assertThat(notification.visibility).isEqualTo(NotificationCompat.VISIBILITY_PRIVATE)
+        assertThat(notification.flags and Notification.FLAG_ONLY_ALERT_ONCE).isNotEqualTo(0)
         assertThat(notification.largeIcon).isNull()
         assertThat(notification.contentView).isNull()
         assertThat(notification.bigContentView).isNull()
+    }
+
+    @Test
+    fun `launch intent carries only the shared screenshot routing id`() {
+        val screenshotId = 42L
+        val intent = configureReminderLaunchIntent(Intent(), screenshotId)
+
+        assertThat(intent.getLongExtra(EXTRA_SCREENSHOT_ID, 0L)).isEqualTo(screenshotId)
+        assertThat(intent.flags and Intent.FLAG_ACTIVITY_CLEAR_TOP).isNotEqualTo(0)
+        assertThat(intent.flags and Intent.FLAG_ACTIVITY_SINGLE_TOP).isNotEqualTo(0)
     }
 }

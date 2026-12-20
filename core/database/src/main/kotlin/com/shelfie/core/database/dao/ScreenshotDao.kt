@@ -868,8 +868,8 @@ interface ScreenshotDao {
     suspend fun textFor(screenshotId: Long): String?
 
     /**
-     * Records one Detail load in a single SQL statement. Both fields change
-     * atomically, so concurrent opens cannot lose an increment.
+     * Records one full-screen viewer presentation in a single SQL statement. Both
+     * fields change atomically, so concurrent opens cannot lose an increment.
      */
     @Query(
         """
@@ -902,19 +902,18 @@ interface ScreenshotDao {
     )
     suspend fun clearReminderIfMatches(id: Long, expectedReminderAt: Long): Int
 
-    /**
-     * Claims delivery exactly once while the row is still live. The worker clears
-     * persisted state before notifying, which prevents process restarts from looping.
-     */
+    /** Checks delivery ownership without mutating durable reminder state. */
     @Query(
         """
-        UPDATE screenshots SET reminder_at = NULL
-        WHERE id = :id
-          AND is_deleted = 0
-          AND reminder_at = :expectedReminderAt
+        SELECT EXISTS(
+            SELECT 1 FROM screenshots
+            WHERE id = :id
+              AND is_deleted = 0
+              AND reminder_at = :expectedReminderAt
+        )
         """,
     )
-    suspend fun claimReminderForDelivery(id: Long, expectedReminderAt: Long): Int
+    suspend fun reminderMatches(id: Long, expectedReminderAt: Long): Boolean
 
     /** Durable reminders used to repair missing WorkManager requests at app start. */
     @Query(
@@ -1452,7 +1451,7 @@ interface ScreenshotDao {
 
     /**
      * Conservative age-review candidates. A null last_opened_at means only that no
-     * Detail open has been recorded since tracking started in schema v6. Keep excludes
+     * viewer presentation has been recorded since tracking started in schema v6. Keep excludes
      * a row from this query alone; duplicate and unreadable review remain independent.
      */
     @Query(

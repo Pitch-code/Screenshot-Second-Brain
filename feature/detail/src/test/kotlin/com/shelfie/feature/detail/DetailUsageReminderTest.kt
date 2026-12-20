@@ -2,17 +2,47 @@ package com.shelfie.feature.detail
 
 import com.google.common.truth.Truth.assertThat
 import com.shelfie.core.media.MAX_USER_NOTE_LENGTH
-import com.shelfie.core.media.ReminderPreset
+import com.shelfie.core.media.ReminderNotificationAvailability
 import org.junit.Test
 
 class DetailUsageReminderTest {
 
     @Test
-    fun `same loaded id does not record another open`() {
-        assertThat(isNewScreenshotLoad(currentId = null, requestedId = 7)).isTrue()
-        assertThat(isNewScreenshotLoad(currentId = 7, requestedId = 7)).isFalse()
-        assertThat(isNewScreenshotLoad(currentId = 7, requestedId = 8)).isTrue()
-        assertThat(isNewScreenshotLoad(currentId = 8, requestedId = 7)).isTrue()
+    fun `recomposition and Detail data load do not add an open`() {
+        val presentation = ViewerPresentationOpenTracker()
+
+        assertThat(presentation.shouldRecordOpen(7)).isTrue()
+        assertThat(presentation.shouldRecordOpen(7)).isFalse()
+        assertThat(isNewScreenshotDataLoad(currentId = 7, requestedId = 7)).isFalse()
+        assertThat(presentation.shouldRecordOpen(7)).isFalse()
+    }
+
+    @Test
+    fun `dismiss and reopen same id records once in each presentation`() {
+        val firstPresentation = ViewerPresentationOpenTracker()
+        assertThat(firstPresentation.shouldRecordOpen(7)).isTrue()
+        assertThat(firstPresentation.shouldRecordOpen(7)).isFalse()
+
+        val reopenedPresentation = ViewerPresentationOpenTracker()
+        assertThat(reopenedPresentation.shouldRecordOpen(7)).isTrue()
+        assertThat(reopenedPresentation.shouldRecordOpen(7)).isFalse()
+    }
+
+    @Test
+    fun `changing screenshot id records each newly presented id`() {
+        val presentation = ViewerPresentationOpenTracker()
+
+        assertThat(presentation.shouldRecordOpen(7)).isTrue()
+        assertThat(presentation.shouldRecordOpen(8)).isTrue()
+        assertThat(presentation.shouldRecordOpen(8)).isFalse()
+        assertThat(presentation.shouldRecordOpen(7)).isTrue()
+    }
+
+    @Test
+    fun `data loading remains independently keyed by screenshot id`() {
+        assertThat(isNewScreenshotDataLoad(currentId = null, requestedId = 7)).isTrue()
+        assertThat(isNewScreenshotDataLoad(currentId = 7, requestedId = 7)).isFalse()
+        assertThat(isNewScreenshotDataLoad(currentId = 7, requestedId = 8)).isTrue()
     }
 
     @Test
@@ -24,34 +54,22 @@ class DetailUsageReminderTest {
     }
 
     @Test
-    fun `Android 13 denial requests permission but older Android schedules directly`() {
+    fun `notification availability selects permission settings or scheduling`() {
         assertThat(
             reminderPermissionAction(
-                sdkInt = 33,
-                notificationPermissionGranted = false,
+                ReminderNotificationAvailability.RUNTIME_PERMISSION_REQUIRED,
             ),
         ).isEqualTo(ReminderPermissionAction.REQUEST_PERMISSION)
         assertThat(
-            reminderPermissionAction(
-                sdkInt = 32,
-                notificationPermissionGranted = false,
-            ),
+            reminderPermissionAction(ReminderNotificationAvailability.AVAILABLE),
         ).isEqualTo(ReminderPermissionAction.SCHEDULE)
         assertThat(
             reminderPermissionAction(
-                sdkInt = 33,
-                notificationPermissionGranted = true,
+                ReminderNotificationAvailability.APP_NOTIFICATIONS_DISABLED,
             ),
-        ).isEqualTo(ReminderPermissionAction.SCHEDULE)
-    }
-
-    @Test
-    fun `denied permission result cannot release pending reminder for scheduling`() {
+        ).isEqualTo(ReminderPermissionAction.OPEN_SETTINGS)
         assertThat(
-            reminderPresetAfterPermissionResult(ReminderPreset.ONE_WEEK, granted = false),
-        ).isNull()
-        assertThat(
-            reminderPresetAfterPermissionResult(ReminderPreset.ONE_WEEK, granted = true),
-        ).isEqualTo(ReminderPreset.ONE_WEEK)
+            reminderPermissionAction(ReminderNotificationAvailability.CHANNEL_DISABLED),
+        ).isEqualTo(ReminderPermissionAction.OPEN_SETTINGS)
     }
 }

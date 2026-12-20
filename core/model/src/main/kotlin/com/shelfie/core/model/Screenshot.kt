@@ -54,7 +54,7 @@ data class Screenshot(
     /** User-authored note stored only in Shelfie's local Room database. */
     val userNote: String? = null,
 
-    /** Latest Detail open tracked by this app version, in epoch seconds. */
+    /** Latest full-screen viewer presentation tracked by this app version, in epoch seconds. */
     val lastOpenedAt: Long? = null,
 
     /** Opens tracked since schema v6. It is deliberately not presented as lifetime usage. */

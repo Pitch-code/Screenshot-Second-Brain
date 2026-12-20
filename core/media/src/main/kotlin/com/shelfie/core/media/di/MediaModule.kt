@@ -3,10 +3,12 @@ package com.shelfie.core.media.di
 import com.shelfie.core.classify.EntityExtractor
 import com.shelfie.core.classify.ScreenshotClassifier
 import com.shelfie.core.media.AndroidMediaStoreRequestFactory
+import com.shelfie.core.media.AndroidReminderWorkOperations
 import com.shelfie.core.media.ContentDigestService
 import com.shelfie.core.media.LocalSha256ContentDigestService
 import com.shelfie.core.media.MediaStoreRequestFactory
 import com.shelfie.core.media.PickerFileDeletionBoundary
+import com.shelfie.core.media.ReminderWorkOperations
 import com.shelfie.core.media.ThumbnailPickerFileDeletionBoundary
 import com.shelfie.core.ocr.ThumbnailStore
 import dagger.Module
@@ -35,6 +37,12 @@ object MediaModule {
     fun provideMediaStoreRequestFactory(
         factory: AndroidMediaStoreRequestFactory,
     ): MediaStoreRequestFactory = factory
+
+    @Provides
+    @Singleton
+    fun provideReminderWorkOperations(
+        operations: AndroidReminderWorkOperations,
+    ): ReminderWorkOperations = operations
 
     @Provides
     @Singleton

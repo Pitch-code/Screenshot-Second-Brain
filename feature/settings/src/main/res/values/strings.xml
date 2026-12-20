@@ -154,7 +154,7 @@
 
     <!-- Data -->
     <string name="settings_export_title">Export my data</string>
-    <string name="settings_export_detail">Saves everything Shelfie has extracted as a text file.</string>
+    <string name="settings_export_detail">Saves recognised text, categories, key values, and your local notes as a text file.</string>
     <string name="settings_export_cta">Export</string>
     <string name="settings_export_saved">Export saved</string>
     <string name="settings_export_failed">Couldn\'t save the export</string>

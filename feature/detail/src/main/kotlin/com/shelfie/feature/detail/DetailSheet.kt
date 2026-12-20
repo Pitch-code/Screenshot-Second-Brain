@@ -1,8 +1,6 @@
 package com.shelfie.feature.detail
 
 import android.Manifest
-import android.content.pm.PackageManager
-import android.os.Build
 import androidx.annotation.StringRes
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
@@ -57,7 +55,6 @@ import com.shelfie.feature.detail.R
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.core.content.ContextCompat
 import coil3.compose.AsyncImage
 import com.shelfie.core.designsystem.action.ScreenshotActionLauncher
 import com.shelfie.core.designsystem.category.icon
@@ -68,6 +65,8 @@ import com.shelfie.core.designsystem.component.EntityChip
 import com.shelfie.core.classify.UserRuleKeyword
 import com.shelfie.core.media.MAX_USER_NOTE_LENGTH
 import com.shelfie.core.media.ReminderPreset
+import com.shelfie.core.media.reminderNotificationAvailability
+import com.shelfie.core.media.reminderNotificationSettingsIntent
 import com.shelfie.core.model.ScreenshotAction
 
 /**
@@ -88,6 +87,8 @@ fun DetailSheet(
     onDeleted: () -> Unit = {},
     viewModel: DetailViewModel = hiltViewModel(key = "detail-$screenshotId"),
 ) {
+    val context = LocalContext.current
+
     // Declining restores the soft-deleted row and takes the file back out of the bin,
     // so cancelling genuinely cancels.
     val deleteLauncher = rememberLauncherForActivityResult(
@@ -101,8 +102,15 @@ fun DetailSheet(
     }
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
-        onResult = viewModel::onNotificationPermissionResult,
-    )
+    ) { granted ->
+        val availability = reminderNotificationAvailability(context)
+        val action = viewModel.onNotificationPermissionResult(granted, availability)
+        if (action == ReminderPermissionAction.OPEN_SETTINGS) {
+            runCatching {
+                context.startActivity(reminderNotificationSettingsIntent(context, availability))
+            }
+        }
+    }
 
     LaunchedEffect(screenshotId) {
         viewModel.load(screenshotId)
@@ -117,21 +125,18 @@ fun DetailSheet(
     // needing a second drag before anything useful was visible.
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    val context = LocalContext.current
     val launcher = remember(context) { ScreenshotActionLauncher(context) }
     val onSetReminder: (ReminderPreset) -> Unit = { preset ->
-        val permissionGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-            ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.POST_NOTIFICATIONS,
-            ) == PackageManager.PERMISSION_GRANTED
-        val action = viewModel.onReminderPresetSelected(
-            preset = preset,
-            sdkInt = Build.VERSION.SDK_INT,
-            notificationPermissionGranted = permissionGranted,
-        )
-        if (action == ReminderPermissionAction.REQUEST_PERMISSION) {
-            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        val availability = reminderNotificationAvailability(context)
+        when (viewModel.onReminderPresetSelected(preset, availability)) {
+            ReminderPermissionAction.REQUEST_PERMISSION ->
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+
+            ReminderPermissionAction.OPEN_SETTINGS -> runCatching {
+                context.startActivity(reminderNotificationSettingsIntent(context, availability))
+            }
+
+            ReminderPermissionAction.SCHEDULE -> Unit
         }
     }
 
@@ -725,6 +730,8 @@ private val DetailMessage.stringRes: Int
         DetailMessage.REMINDER_REMOVE_FAILED -> R.string.detail_reminder_remove_failed
         DetailMessage.REMINDER_PERMISSION_DENIED ->
             R.string.detail_reminder_permission_denied
+        DetailMessage.REMINDER_NOTIFICATIONS_DISABLED ->
+            R.string.detail_reminder_notifications_disabled
     }
 
 private val DetailMessage.isError: Boolean
@@ -732,7 +739,8 @@ private val DetailMessage.isError: Boolean
         this == DetailMessage.KEEP_SAVE_FAILED ||
         this == DetailMessage.REMINDER_SET_FAILED ||
         this == DetailMessage.REMINDER_REMOVE_FAILED ||
-        this == DetailMessage.REMINDER_PERMISSION_DENIED
+        this == DetailMessage.REMINDER_PERMISSION_DENIED ||
+        this == DetailMessage.REMINDER_NOTIFICATIONS_DISABLED
 
 /**
  * Date, dimensions, size and location.

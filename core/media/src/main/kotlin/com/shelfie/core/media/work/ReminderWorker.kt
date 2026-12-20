@@ -1,22 +1,23 @@
 package com.shelfie.core.media.work
 
-import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
-import android.content.pm.PackageManager
-import android.os.Build
+import android.content.Intent
 import androidx.core.app.NotificationCompat
-import androidx.core.content.ContextCompat
 import androidx.hilt.work.HiltWorker
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.shelfie.core.database.dao.ScreenshotDao
+import com.shelfie.core.media.EXTRA_SCREENSHOT_ID
+import com.shelfie.core.media.REMINDER_CHANNEL_ID
 import com.shelfie.core.media.REMINDER_SCREENSHOT_ID_KEY
 import com.shelfie.core.media.REMINDER_TARGET_EPOCH_SECONDS_KEY
 import com.shelfie.core.media.R
+import com.shelfie.core.media.ReminderNotificationAvailability
+import com.shelfie.core.media.reminderNotificationAvailability
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import kotlinx.coroutines.CancellationException
@@ -42,55 +43,92 @@ class ReminderWorker @AssistedInject constructor(
         )
         if (screenshotId <= 0 || expectedReminderAt <= 0) return Result.failure()
 
-        // Permission can be revoked after scheduling. Do not retry forever or retain
-        // a reminder that can no longer be delivered.
-        if (!notificationsAllowed(applicationContext)) {
-            dao.clearReminderIfMatches(screenshotId, expectedReminderAt)
-            return Result.success()
-        }
-
-        val launchIntent = applicationContext.packageManager
-            .getLaunchIntentForPackage(applicationContext.packageName)
-            ?.apply {
-                addFlags(android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                addFlags(android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            }
-            ?: return Result.retry()
-
-        val notificationManager = applicationContext.getSystemService(NotificationManager::class.java)
-            ?: return Result.retry()
-        createReminderChannel(applicationContext, notificationManager)
-
-        val contentIntent = PendingIntent.getActivity(
-            applicationContext,
-            reminderNotificationId(screenshotId),
-            launchIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-        val notification = buildReminderNotification(applicationContext, contentIntent)
-
-        return try {
-            // A worker replaced by a newer reminder claims zero rows and stays silent.
-            // Clearing before notify chooses at-most-once delivery and prevents a
-            // database/worker restore loop after the reminder has fired.
-            if (dao.claimReminderForDelivery(screenshotId, expectedReminderAt) != 1) {
+        var notificationManager: NotificationManager? = null
+        val outcome = deliverCurrentReminder(
+            verifyCurrent = {
+                dao.reminderMatches(screenshotId, expectedReminderAt)
+            },
+            notificationsAvailable = availability@{
+                val manager = applicationContext
+                    .getSystemService(NotificationManager::class.java)
+                    ?: return@availability false
+                notificationManager = manager
+                createReminderChannel(applicationContext, manager)
+                reminderNotificationAvailability(applicationContext) ==
+                    ReminderNotificationAvailability.AVAILABLE
+            },
+            notify = {
+                val manager = checkNotNull(notificationManager)
+                val launchIntent = applicationContext.packageManager
+                    .getLaunchIntentForPackage(applicationContext.packageName)
+                    ?.let { configureReminderLaunchIntent(it, screenshotId) }
+                    ?: error("No launch Activity for reminder")
+                val contentIntent = PendingIntent.getActivity(
+                    applicationContext,
+                    reminderNotificationId(screenshotId),
+                    launchIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+                manager.notify(
+                    reminderNotificationId(screenshotId),
+                    buildReminderNotification(applicationContext, contentIntent),
+                )
+            },
+            clearIfCurrent = {
                 dao.clearReminderIfMatches(screenshotId, expectedReminderAt)
-                return Result.success()
-            }
-            notificationManager.notify(reminderNotificationId(screenshotId), notification)
-            Result.success()
-        } catch (error: CancellationException) {
-            throw error
-        } catch (_: SecurityException) {
-            // Permission may have changed between the check and notify. Persistence
-            // was already cleared, so retrying would only create a loop.
-            Result.success()
-        } catch (_: Throwable) {
-            // The reminder has already been claimed. Retrying could notify twice.
-            Result.success()
+            },
+        )
+
+        return when (outcome) {
+            ReminderDeliveryOutcome.SUCCESS -> Result.success()
+            ReminderDeliveryOutcome.RETRY -> Result.retry()
         }
     }
 }
+
+/** Result of one delivery attempt after input validation. */
+internal enum class ReminderDeliveryOutcome {
+    SUCCESS,
+    RETRY,
+}
+
+/**
+ * Durable delivery order: verify, check availability, notify, then compare-and-clear.
+ *
+ * Any notification or infrastructure failure returns retry before persistence is
+ * cleared. If the process dies after notify, the timestamp also remains; a retry uses
+ * the same notification id with ONLY_ALERT_ONCE and then clears it. A worker replaced
+ * before verification exits silently, while compare-and-clear protects a replacement
+ * that happens during delivery.
+ */
+internal suspend fun deliverCurrentReminder(
+    verifyCurrent: suspend () -> Boolean,
+    notificationsAvailable: suspend () -> Boolean,
+    notify: suspend () -> Unit,
+    clearIfCurrent: suspend () -> Unit,
+): ReminderDeliveryOutcome = try {
+    if (!verifyCurrent()) {
+        ReminderDeliveryOutcome.SUCCESS
+    } else if (!notificationsAvailable()) {
+        ReminderDeliveryOutcome.RETRY
+    } else {
+        notify()
+        clearIfCurrent()
+        ReminderDeliveryOutcome.SUCCESS
+    }
+} catch (error: CancellationException) {
+    throw error
+} catch (_: Throwable) {
+    ReminderDeliveryOutcome.RETRY
+}
+
+/** Adds only the private routing id; notification copy remains screenshot-independent. */
+internal fun configureReminderLaunchIntent(intent: Intent, screenshotId: Long): Intent =
+    intent.apply {
+        addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        putExtra(EXTRA_SCREENSHOT_ID, screenshotId)
+    }
 
 /** Generic copy is intentionally independent of screenshot data. */
 internal data class ReminderNotificationContent(
@@ -113,6 +151,7 @@ internal fun buildReminderNotification(
         .setSmallIcon(R.drawable.ic_shelfie_reminder)
         .setContentTitle(copy.title)
         .setContentText(copy.text)
+        .setOnlyAlertOnce(true)
         .build()
 
     return NotificationCompat.Builder(context, REMINDER_CHANNEL_ID)
@@ -144,12 +183,3 @@ internal fun reminderNotificationId(screenshotId: Long): Int {
     val folded = (screenshotId xor (screenshotId ushr 32)).toInt()
     return if (folded == 0) 1 else folded
 }
-
-private fun notificationsAllowed(context: Context): Boolean =
-    Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-        ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.POST_NOTIFICATIONS,
-        ) == PackageManager.PERMISSION_GRANTED
-
-internal const val REMINDER_CHANNEL_ID = "screenshot_reminders"

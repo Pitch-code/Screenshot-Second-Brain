@@ -8,6 +8,7 @@ import com.shelfie.core.classify.ExtractedEntities
 import com.shelfie.core.classify.UserRuleKeyword
 import com.shelfie.core.classify.UserRuleKeywordValidation
 import com.shelfie.core.media.MAX_USER_NOTE_LENGTH
+import com.shelfie.core.media.ReminderNotificationAvailability
 import com.shelfie.core.media.ReminderPreset
 import com.shelfie.core.media.ReminderScheduler
 import com.shelfie.core.media.RuleMatchPreview
@@ -145,12 +146,14 @@ class DetailViewModel @Inject constructor(
         )
 
     /**
-     * Loads a genuinely new screenshot id and records exactly one open for that load.
-     * Recomposition and metadata expansion call neither branch because the current id
-     * is unchanged. Returning to an id after another screenshot is a new open.
+     * Loads data only when the requested screenshot id changes.
+     *
+     * This deliberately does not record an open. [DetailViewModel] is Activity-scoped
+     * and can survive a viewer dismissal, while each new ScreenshotViewer composition
+     * is a new presentation even for the same id. Presentation owns that event.
      */
     fun load(id: Long) {
-        if (!isNewScreenshotLoad(screenshotId.value, id)) return
+        if (!isNewScreenshotDataLoad(screenshotId.value, id)) return
 
         screenshotId.value = id
         text.value = null
@@ -175,6 +178,10 @@ class DetailViewModel @Inject constructor(
             val recognisedText = repository.textFor(id)
             if (screenshotId.value == id) text.value = recognisedText
         }
+    }
+
+    /** Records one explicit full-screen viewer presentation, independent of data caching. */
+    fun recordViewerOpen(id: Long) {
         viewModelScope.launch {
             try {
                 repository.recordOpened(id)
@@ -311,33 +318,53 @@ class DetailViewModel @Inject constructor(
     }
 
     /**
-     * Starts a reminder user action. Runtime notification permission is requested
-     * only from this path and only on Android 13+ when it is not already granted.
+     * Starts a reminder only when the shared notification availability check says it
+     * can be delivered. Android 13 permission and Android Settings are distinct paths.
      */
     fun onReminderPresetSelected(
         preset: ReminderPreset,
-        sdkInt: Int,
-        notificationPermissionGranted: Boolean,
+        availability: ReminderNotificationAvailability,
     ): ReminderPermissionAction {
-        val action = reminderPermissionAction(sdkInt, notificationPermissionGranted)
-        if (action == ReminderPermissionAction.REQUEST_PERMISSION) {
-            localState.update {
+        val action = reminderPermissionAction(availability)
+        when (action) {
+            ReminderPermissionAction.REQUEST_PERMISSION -> localState.update {
                 it.copy(pendingReminderPreset = preset, message = null)
             }
-        } else {
-            scheduleReminder(preset)
+
+            ReminderPermissionAction.SCHEDULE -> scheduleReminder(preset)
+            ReminderPermissionAction.OPEN_SETTINGS -> localState.update {
+                it.copy(
+                    pendingReminderPreset = null,
+                    message = DetailMessage.REMINDER_NOTIFICATIONS_DISABLED,
+                )
+            }
         }
         return action
     }
 
-    fun onNotificationPermissionResult(granted: Boolean) {
-        val pending = localState.value.pendingReminderPreset ?: return
+    fun onNotificationPermissionResult(
+        granted: Boolean,
+        availability: ReminderNotificationAvailability,
+    ): ReminderPermissionAction? {
+        val pending = localState.value.pendingReminderPreset ?: return null
         localState.update { it.copy(pendingReminderPreset = null) }
-        val approvedPreset = reminderPresetAfterPermissionResult(pending, granted)
-        if (approvedPreset != null) {
-            scheduleReminder(approvedPreset)
-        } else {
+        if (!granted) {
             localState.update { it.copy(message = DetailMessage.REMINDER_PERMISSION_DENIED) }
+            return null
+        }
+
+        return reminderPermissionAction(availability).also { action ->
+            when (action) {
+                ReminderPermissionAction.SCHEDULE -> scheduleReminder(pending)
+                ReminderPermissionAction.OPEN_SETTINGS -> localState.update {
+                    it.copy(message = DetailMessage.REMINDER_NOTIFICATIONS_DISABLED)
+                }
+                ReminderPermissionAction.REQUEST_PERMISSION -> localState.update {
+                    // A granted callback should make this branch transient at most.
+                    // Never schedule while the shared check still says unavailable.
+                    it.copy(message = DetailMessage.REMINDER_PERMISSION_DENIED)
+                }
+            }
         }
     }
 
@@ -461,34 +488,29 @@ internal suspend fun moveManuallyThenCreateOptionalRule(
     }
 }
 
-/** Pure id gate used by [DetailViewModel.load] and its open-once unit test. */
-internal fun isNewScreenshotLoad(currentId: Long?, requestedId: Long): Boolean =
+/** Pure id gate for data loading. Viewer presentation tracking is intentionally separate. */
+internal fun isNewScreenshotDataLoad(currentId: Long?, requestedId: Long): Boolean =
     currentId != requestedId
 
 /** Applies the same hard limit before a draft can enter ViewModel state. */
 internal fun limitNoteDraft(note: String): String = note.take(MAX_USER_NOTE_LENGTH)
 
-/** A denied permission result never releases the pending preset for scheduling. */
-internal fun reminderPresetAfterPermissionResult(
-    pending: ReminderPreset,
-    granted: Boolean,
-): ReminderPreset? = pending.takeIf { granted }
-
 enum class ReminderPermissionAction {
     REQUEST_PERMISSION,
     SCHEDULE,
+    OPEN_SETTINGS,
 }
 
-/** Pure Android-version/permission decision; it never schedules by itself. */
+/** Pure mapping from the shared platform check to the only valid UI action. */
 fun reminderPermissionAction(
-    sdkInt: Int,
-    notificationPermissionGranted: Boolean,
-): ReminderPermissionAction = if (
-    sdkInt >= ANDROID_13_API && !notificationPermissionGranted
-) {
-    ReminderPermissionAction.REQUEST_PERMISSION
-} else {
-    ReminderPermissionAction.SCHEDULE
+    availability: ReminderNotificationAvailability,
+): ReminderPermissionAction = when (availability) {
+    ReminderNotificationAvailability.AVAILABLE -> ReminderPermissionAction.SCHEDULE
+    ReminderNotificationAvailability.RUNTIME_PERMISSION_REQUIRED ->
+        ReminderPermissionAction.REQUEST_PERMISSION
+    ReminderNotificationAvailability.APP_NOTIFICATIONS_DISABLED,
+    ReminderNotificationAvailability.CHANNEL_DISABLED,
+    -> ReminderPermissionAction.OPEN_SETTINGS
 }
 
 sealed interface RulePreviewUiState {
@@ -520,6 +542,7 @@ enum class DetailMessage {
     REMINDER_REMOVED,
     REMINDER_REMOVE_FAILED,
     REMINDER_PERMISSION_DENIED,
+    REMINDER_NOTIFICATIONS_DISABLED,
 }
 
 private data class DetailLocalState(
@@ -534,7 +557,6 @@ private data class DetailLocalState(
 )
 
 private const val RULE_PREVIEW_DEBOUNCE_MILLIS = 350L
-private const val ANDROID_13_API = 33
 
 data class DetailUiState(
     val screenshot: Screenshot? = null,

@@ -90,6 +90,20 @@ private val SCRIM_HEIGHT = 168.dp
 private const val SCRIM_ALPHA = 0.55f
 
 /**
+ * Presentation-local gate. A new ScreenshotViewer composition gets a new instance,
+ * while recomposition and its nested Detail sheet keep the same one.
+ */
+internal class ViewerPresentationOpenTracker {
+    private var presentedScreenshotId: Long? = null
+
+    fun shouldRecordOpen(screenshotId: Long): Boolean {
+        if (presentedScreenshotId == screenshotId) return false
+        presentedScreenshotId = screenshotId
+        return true
+    }
+}
+
+/**
  * The screenshot itself, full screen, as the first thing a tap produces.
  *
  * Tapping a screenshot used to open a bottom sheet of extracted text over a small
@@ -111,7 +125,13 @@ fun ScreenshotViewer(
     onDismiss: () -> Unit,
     viewModel: DetailViewModel = hiltViewModel(key = "detail-$screenshotId"),
 ) {
-    LaunchedEffect(screenshotId) { viewModel.load(screenshotId) }
+    val presentationOpenTracker = remember { ViewerPresentationOpenTracker() }
+    LaunchedEffect(screenshotId) {
+        viewModel.load(screenshotId)
+        if (presentationOpenTracker.shouldRecordOpen(screenshotId)) {
+            viewModel.recordViewerOpen(screenshotId)
+        }
+    }
 
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val rulePreview by viewModel.rulePreview.collectAsStateWithLifecycle()

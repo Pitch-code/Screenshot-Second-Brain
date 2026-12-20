@@ -46,6 +46,8 @@ import com.shelfie.feature.onboarding.OnboardingScreen
 @Composable
 fun ShelfieApp(
     startOnSearch: Boolean = false,
+    requestedScreenshotId: Long? = null,
+    onRequestedScreenshotConsumed: (Long) -> Unit = {},
     navController: NavHostController = rememberNavController(),
     viewModel: ShelfieAppViewModel = hiltViewModel(),
 ) {
@@ -62,6 +64,8 @@ fun ShelfieApp(
         is ShelfieStartState.Ready -> MainShell(
             navController = navController,
             startOnSearch = startOnSearch,
+            requestedScreenshotId = requestedScreenshotId,
+            onRequestedScreenshotConsumed = onRequestedScreenshotConsumed,
             showWalkthrough = showWalkthrough,
             onWalkthroughFinished = viewModel::onWalkthroughFinished,
         )
@@ -72,6 +76,8 @@ fun ShelfieApp(
 private fun MainShell(
     navController: NavHostController,
     startOnSearch: Boolean = false,
+    requestedScreenshotId: Long? = null,
+    onRequestedScreenshotConsumed: (Long) -> Unit = {},
     showWalkthrough: Boolean = false,
     onWalkthroughFinished: () -> Unit = {},
 ) {
@@ -107,6 +113,17 @@ private fun MainShell(
      */
     var viewingScreenshotId: Long? by rememberSaveable { mutableStateOf(null) }
     val onScreenshotClick: (Long) -> Unit = { id -> viewingScreenshotId = id }
+
+    // This shell exists only after onboarding is complete, and its parent lock gate
+    // composes it only after unlock. Consuming the request prevents recomposition from
+    // reopening a viewer the user has already dismissed.
+    LaunchedEffect(requestedScreenshotId) {
+        routeScreenshotRequest(
+            requestedScreenshotId = requestedScreenshotId,
+            open = { viewingScreenshotId = it },
+            consume = onRequestedScreenshotConsumed,
+        )
+    }
 
     // Bounds of the navigation bar/rail, so the walkthrough can spotlight the live
     // tabs rather than describe them from nowhere.
@@ -192,6 +209,18 @@ private fun MainShell(
             )
         }
     }
+}
+
+/** Pure shell hand-off used by the intent routing test. */
+internal fun routeScreenshotRequest(
+    requestedScreenshotId: Long?,
+    open: (Long) -> Unit,
+    consume: (Long) -> Unit,
+): Boolean {
+    val screenshotId = requestedScreenshotId?.takeIf { it > 0L } ?: return false
+    open(screenshotId)
+    consume(screenshotId)
+    return true
 }
 
 @Composable
