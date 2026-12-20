@@ -33,7 +33,7 @@ import com.shelfie.core.model.MediaFolder
 import com.shelfie.core.model.Screenshot
 import com.shelfie.core.model.ScreenshotCategory
 import com.shelfie.core.model.ScreenshotSource
-import com.shelfie.core.model.SearchQuery
+import com.shelfie.core.model.SearchSpec
 import com.shelfie.core.model.ShelfFilter
 import com.shelfie.core.model.ShelfSortOrder
 import kotlinx.coroutines.Dispatchers
@@ -74,12 +74,19 @@ class ScreenshotRepository @Inject constructor(
     ): Flow<PagingData<Screenshot>> = pager { dao.pagedShelf(filter, sort) }
 
     /**
-     * Full-text search. Returns null when [rawQuery] has no usable tokens, so
-     * callers can show the unfiltered shelf instead of an empty result set.
+     * Ranked text and structured search. Returns null only when [spec] has neither
+     * searchable text nor a structured filter.
+     *
+     * Date arithmetic happens here, outside SQL, and the cutoff is passed to Room
+     * as a bound argument.
      */
-    fun search(rawQuery: String): Flow<PagingData<Screenshot>>? {
-        val match = SearchQuery.toFtsMatch(rawQuery) ?: return null
-        return pager { dao.search(match) }
+    fun search(
+        spec: SearchSpec,
+        nowEpochSeconds: Long = System.currentTimeMillis() / 1_000,
+    ): Flow<PagingData<Screenshot>>? {
+        if (!spec.hasCriteria) return null
+        val cutoff = spec.dateRange.cutoffEpochSeconds(nowEpochSeconds)
+        return pager { checkNotNull(dao.search(spec, cutoff)) }
     }
 
     private fun pager(

@@ -8,12 +8,16 @@ import android.net.Uri
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.paging.AsyncPagingDataDiffer
+import androidx.recyclerview.widget.DiffUtil
+import androidx.recyclerview.widget.ListUpdateCallback
 import androidx.room.Room
 import com.google.common.truth.Truth.assertThat
 import com.shelfie.core.database.IndexRecoveryBarrier
 import com.shelfie.core.database.ShelfieDatabase
 import com.shelfie.core.database.entity.FolderEntity
 import com.shelfie.core.database.entity.ScreenshotEntity
+import com.shelfie.core.database.entity.ScreenshotTextEntity
 import com.shelfie.core.datastore.ShelfiePreferences
 import com.shelfie.core.datastore.UserRuleStore
 import com.shelfie.core.designsystem.component.UiMessage
@@ -27,13 +31,18 @@ import com.shelfie.core.media.PermanentDeletionOutcome
 import com.shelfie.core.media.RuleMutationCoordinator
 import com.shelfie.core.media.ScreenshotDeleter
 import com.shelfie.core.media.ScreenshotRepository
+import com.shelfie.core.model.SearchDateRange
+import com.shelfie.core.model.Screenshot
 import com.shelfie.core.model.ScreenshotSource
+import com.shelfie.core.model.ShelfFilter
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -132,6 +141,124 @@ class FolderDeletionFailureTest {
         database.close()
         Dispatchers.resetMain()
     }
+
+    @Test
+    fun `typing keeps the selected folder as search scope`() {
+        val selectedScope = ShelfFilter.InFolder(folderId)
+
+        viewModel.onFilterSelected(selectedScope)
+        viewModel.onQueryChange("invoice")
+
+        assertThat(viewModel.scope.value).isEqualTo(selectedScope)
+        assertThat(viewModel.query.value).isEqualTo("invoice")
+    }
+
+    @Test
+    fun `clear text filters and clear all have distinct state boundaries`() {
+        val selectedScope = ShelfFilter.InFolder(folderId)
+        viewModel.onFilterSelected(selectedScope)
+        viewModel.onQueryChange("invoice")
+        viewModel.onDateRangeSelected(SearchDateRange.LAST_30_DAYS)
+        viewModel.onHasLinkChanged(true)
+
+        viewModel.onClear()
+
+        assertThat(viewModel.query.value).isEmpty()
+        assertThat(viewModel.scope.value).isEqualTo(selectedScope)
+        assertThat(viewModel.searchFilters.value.dateRange)
+            .isEqualTo(SearchDateRange.LAST_30_DAYS)
+        assertThat(viewModel.searchFilters.value.hasLink).isTrue()
+
+        viewModel.onClearFilters()
+
+        assertThat(viewModel.scope.value).isEqualTo(selectedScope)
+        assertThat(viewModel.searchFilters.value.isActive).isFalse()
+
+        viewModel.onQueryChange("again")
+        viewModel.onHasCodeChanged(true)
+        viewModel.onClearAll()
+
+        assertThat(viewModel.query.value).isEmpty()
+        assertThat(viewModel.scope.value).isNull()
+        assertThat(viewModel.searchFilters.value).isEqualTo(SearchFilterState())
+    }
+
+    @Test
+    fun `selecting an active date chip returns date range to any`() {
+        viewModel.onDateRangeSelected(SearchDateRange.LAST_7_DAYS)
+        assertThat(viewModel.searchFilters.value.dateRange)
+            .isEqualTo(SearchDateRange.LAST_7_DAYS)
+
+        viewModel.onDateRangeSelected(SearchDateRange.LAST_7_DAYS)
+        assertThat(viewModel.searchFilters.value.dateRange).isEqualTo(SearchDateRange.ANY)
+    }
+
+    @Test
+    fun `ViewModel keeps search and scoped browse pagers mutually exclusive`() =
+        runTest(dispatcher) {
+            database.screenshotDao().putText(
+                ScreenshotTextEntity(
+                    screenshotId = screenshotId,
+                    text = "Invoice at https://example.com",
+                ),
+            )
+            val searchDiffer = pagingDiffer()
+            val browseDiffer = pagingDiffer()
+            fun awaitPagerCounts(search: Int, browse: Int) {
+                var attempts = 0
+                while (
+                    (searchDiffer.itemCount != search || browseDiffer.itemCount != browse) &&
+                    attempts++ < 100
+                ) {
+                    testScheduler.runCurrent()
+                    advanceUntilIdle()
+                    Thread.sleep(10)
+                }
+                assertThat(searchDiffer.itemCount).isEqualTo(search)
+                assertThat(browseDiffer.itemCount).isEqualTo(browse)
+            }
+            backgroundScope.launch {
+                viewModel.results.collectLatest(searchDiffer::submitData)
+            }
+            backgroundScope.launch {
+                viewModel.browseItems.collectLatest(browseDiffer::submitData)
+            }
+
+            val selectedScope = ShelfFilter.InFolder(folderId)
+            viewModel.onFilterSelected(selectedScope)
+            awaitPagerCounts(search = 0, browse = 1)
+
+            assertThat(viewModel.contentMode.value)
+                .isEqualTo(FindContentMode.ScopedBrowse(selectedScope))
+
+            viewModel.onQueryChange("example")
+            testScheduler.advanceTimeBy(201)
+            testScheduler.runCurrent()
+            awaitPagerCounts(search = 1, browse = 0)
+
+            assertThat(viewModel.contentMode.value)
+                .isInstanceOf(FindContentMode.Search::class.java)
+
+            viewModel.onClear()
+            awaitPagerCounts(search = 0, browse = 1)
+
+            assertThat(viewModel.contentMode.value)
+                .isEqualTo(FindContentMode.ScopedBrowse(selectedScope))
+
+            viewModel.onHasLinkChanged(true)
+            testScheduler.advanceTimeBy(201)
+            testScheduler.runCurrent()
+            awaitPagerCounts(search = 1, browse = 0)
+
+            assertThat(viewModel.contentMode.value)
+                .isInstanceOf(FindContentMode.Search::class.java)
+
+            viewModel.onClearFilters()
+            awaitPagerCounts(search = 0, browse = 1)
+
+            assertThat(viewModel.contentMode.value)
+                .isEqualTo(FindContentMode.ScopedBrowse(selectedScope))
+        }
 
     @Test
     fun `finalization failure keeps folder selection reopens prompt and reports feedback`() =
@@ -306,6 +433,24 @@ class FolderDeletionFailureTest {
                 UiMessage.Text(R.string.find_folder_read_failed),
             )
         }
+
+    private fun pagingDiffer() = AsyncPagingDataDiffer(
+        diffCallback = object : DiffUtil.ItemCallback<Screenshot>() {
+            override fun areItemsTheSame(oldItem: Screenshot, newItem: Screenshot): Boolean =
+                oldItem.id == newItem.id
+
+            override fun areContentsTheSame(oldItem: Screenshot, newItem: Screenshot): Boolean =
+                oldItem == newItem
+        },
+        updateCallback = object : ListUpdateCallback {
+            override fun onInserted(position: Int, count: Int) = Unit
+            override fun onRemoved(position: Int, count: Int) = Unit
+            override fun onMoved(fromPosition: Int, toPosition: Int) = Unit
+            override fun onChanged(position: Int, count: Int, payload: Any?) = Unit
+        },
+        mainDispatcher = dispatcher,
+        workerDispatcher = dispatcher,
+    )
 
     private class TestRequestFactory(context: Context) : MediaStoreRequestFactory {
         private val sender = PendingIntent.getActivity(

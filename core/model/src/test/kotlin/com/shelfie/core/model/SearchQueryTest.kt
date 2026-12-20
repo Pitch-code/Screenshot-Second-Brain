@@ -61,6 +61,35 @@ class SearchQueryTest {
             .isEqualTo("payment successful*")
     }
 
+    @Test
+    fun `builds exact all-prefix and any-prefix expressions`() {
+        assertThat(SearchQuery.toExactPhraseMatch("Payment successful"))
+            .isEqualTo("\"payment successful\"")
+        assertThat(SearchQuery.toAllTermsPrefixMatch("Payment successful"))
+            .isEqualTo("payment* successful*")
+        assertThat(SearchQuery.toAnyTermPrefixMatch("Payment successful"))
+            .isEqualTo("payment* OR successful*")
+    }
+
+    @Test
+    fun `rank expressions discard user supplied FTS syntax`() {
+        val raw = "\" OR payment* NEAR/3 ^code"
+
+        assertThat(SearchQuery.toExactPhraseMatch(raw))
+            .isEqualTo("\"or payment near 3 code\"")
+        assertThat(SearchQuery.toAllTermsPrefixMatch(raw))
+            .isEqualTo("or* payment* near* 3* code*")
+        assertThat(SearchQuery.toAnyTermPrefixMatch(raw))
+            .isEqualTo("or* OR payment* OR near* OR 3* OR code*")
+    }
+
+    @Test
+    fun `rank expressions return null for tokenless input`() {
+        assertThat(SearchQuery.toExactPhraseMatch(" -- ")).isNull()
+        assertThat(SearchQuery.toAllTermsPrefixMatch(" -- ")).isNull()
+        assertThat(SearchQuery.toAnyTermPrefixMatch(" -- ")).isNull()
+    }
+
     // ------------------------------------------------------------ highlights
 
     @Test

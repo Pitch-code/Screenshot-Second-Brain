@@ -12,6 +12,7 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalResources
 import com.shelfie.core.designsystem.component.FolderCreateDialog
 import com.shelfie.core.designsystem.component.MoveToFolderDialog
 import com.shelfie.core.designsystem.component.SelectionBar
@@ -41,13 +42,19 @@ import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.FilterList
 import androidx.compose.material.icons.outlined.FolderOff
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconToggleButton
+import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -64,11 +71,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -85,8 +96,10 @@ import com.shelfie.core.designsystem.component.HighlightedText
 import com.shelfie.core.designsystem.component.ScreenshotTile
 import com.shelfie.core.designsystem.component.ShelfChip
 import com.shelfie.core.designsystem.component.resolve
+import com.shelfie.core.model.IndexState
 import com.shelfie.core.model.Screenshot
 import com.shelfie.core.model.ScreenshotAction
+import com.shelfie.core.model.SearchDateRange
 import com.shelfie.core.model.SearchQuery
 import com.shelfie.core.model.ShelfFilter
 import kotlinx.coroutines.launch
@@ -94,11 +107,9 @@ import kotlinx.coroutines.launch
 /**
  * The Find tab: folders and categories to browse, plus search.
  *
- * Three mutually exclusive states, because trying to show all of them at once was
- * what made the old layout confusing:
- *  - nothing typed, nothing selected -> the browsable folder and category list
- *  - a folder or category selected   -> its contents
- *  - something typed                 -> search results
+ * The screen keeps browsing quiet by default. A selected folder/category opens its
+ * browse grid, while typed text or date/entity filters switch to ranked results.
+ * The selected browse scope remains active when that switch happens.
  */
 @Composable
 fun SearchScreen(
@@ -123,12 +134,7 @@ fun SearchScreen(
      * the field is always authoritative about what was typed.
      */
     var fieldText by remember { mutableStateOf(committedQuery) }
-
-    // Keeps the field honest when the ViewModel clears the query for its own
-    // reasons, e.g. because a folder was opened.
-    if (committedQuery.isEmpty() && fieldText.isNotEmpty() && state.selectedFilter != null) {
-        fieldText = ""
-    }
+    var filtersExpanded by rememberSaveable { mutableStateOf(false) }
 
     val selectedIds by viewModel.selection.selection.collectAsStateWithLifecycle()
     val moveFolders by viewModel.selection.folders.collectAsStateWithLifecycle()
@@ -159,6 +165,7 @@ fun SearchScreen(
     }
 
     val context = LocalContext.current
+    val resources = LocalResources.current
     val actionLauncher = remember(context) { ScreenshotActionLauncher(context) }
     val snackbarHostState = remember { SnackbarHostState() }
     val copiedLabel = stringResource(com.shelfie.core.designsystem.R.string.copied)
@@ -242,7 +249,7 @@ fun SearchScreen(
         if (undoable.isEmpty()) return@LaunchedEffect
         val count = undoable.size
         val result = snackbarHostState.showSnackbar(
-            message = context.resources.getQuantityString(
+            message = resources.getQuantityString(
                 com.shelfie.core.designsystem.R.plurals.selection_deleted,
                 count,
                 count,
@@ -262,7 +269,7 @@ fun SearchScreen(
     LaunchedEffect(movedCount) {
         if (movedCount == 0) return@LaunchedEffect
         snackbarHostState.showSnackbar(
-            context.resources.getQuantityString(
+            resources.getQuantityString(
                 com.shelfie.core.designsystem.R.plurals.selection_moved,
                 movedCount,
                 movedCount,
@@ -306,6 +313,8 @@ fun SearchScreen(
     val browsingFolder = (selected as? ShelfFilter.InFolder)
         ?.let { f -> folders.firstOrNull { it.id == f.folderId } }
     val browsingCategoryRes = (selected as? ShelfFilter.Category)?.category?.labelRes
+    val browsingCategoryLabel = browsingCategoryRes?.let { stringResource(it) }
+    val scopeLabel = browsingFolder?.name ?: browsingCategoryLabel
 
     // Opening a result drops the search field's focus, so the soft keyboard comes
     // down instead of staying up and covering the screenshot in the viewer.
@@ -347,17 +356,72 @@ fun SearchScreen(
             placeholder = { Text(stringResource(R.string.search_placeholder)) },
             leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
             trailingIcon = {
-                if (fieldText.isNotEmpty()) {
-                    IconButton(
-                        onClick = {
-                            fieldText = ""
-                            viewModel.onClear()
+                Row {
+                    val activeFilterCount = state.searchFilters.activeCount
+                    val filterActionDescription = if (activeFilterCount > 0) {
+                        pluralStringResource(
+                            if (filtersExpanded) {
+                                R.plurals.search_filters_hide_active
+                            } else {
+                                R.plurals.search_filters_show_active
+                            },
+                            activeFilterCount,
+                            activeFilterCount,
+                        )
+                    } else {
+                        stringResource(
+                            if (filtersExpanded) {
+                                R.string.search_filters_hide
+                            } else {
+                                R.string.search_filters_show
+                            },
+                        )
+                    }
+                    val filterStateDescription = stringResource(
+                        if (filtersExpanded) {
+                            R.string.search_filters_state_expanded
+                        } else {
+                            R.string.search_filters_state_collapsed
+                        },
+                    )
+                    IconToggleButton(
+                        checked = filtersExpanded,
+                        onCheckedChange = { filtersExpanded = it },
+                        modifier = Modifier.semantics {
+                            contentDescription = filterActionDescription
+                            stateDescription = filterStateDescription
                         },
                     ) {
-                        Icon(
-                            Icons.Outlined.Close,
-                            contentDescription = stringResource(R.string.search_clear),
-                        )
+                        BadgedBox(
+                            badge = {
+                                if (activeFilterCount > 0) {
+                                    Badge { Text(activeFilterCount.toString()) }
+                                }
+                            },
+                        ) {
+                            Icon(
+                                Icons.Outlined.FilterList,
+                                contentDescription = null,
+                                tint = if (state.searchFilters.isActive) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
+                        }
+                    }
+                    if (fieldText.isNotEmpty()) {
+                        IconButton(
+                            onClick = {
+                                fieldText = ""
+                                viewModel.onClear()
+                            },
+                        ) {
+                            Icon(
+                                Icons.Outlined.Close,
+                                contentDescription = stringResource(R.string.search_clear),
+                            )
+                        }
                     }
                 }
             },
@@ -366,15 +430,40 @@ fun SearchScreen(
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
         )
 
-        when {
-            fieldText.isNotBlank() -> SearchResults(
-                query = committedQuery,
+        if (filtersExpanded || selected != null) {
+            SearchFilterBar(
+                scopeLabel = if (selected != null) {
+                    scopeLabel ?: stringResource(R.string.search_scope)
+                } else {
+                    null
+                },
+                filters = state.searchFilters,
+                showFilterChoices = filtersExpanded,
+                showClearAll = fieldText.isNotBlank() || selected != null ||
+                    state.searchFilters.isActive,
+                onClearScope = { viewModel.onFilterSelected(null) },
+                onDateRangeSelected = viewModel::onDateRangeSelected,
+                onHasLinkChanged = viewModel::onHasLinkChanged,
+                onHasAmountChanged = viewModel::onHasAmountChanged,
+                onHasCodeChanged = viewModel::onHasCodeChanged,
+                onClearFilters = viewModel::onClearFilters,
+                onClearAll = {
+                    fieldText = ""
+                    filtersExpanded = false
+                    viewModel.onClearAll()
+                },
+            )
+        }
+
+        when (val contentMode = findContentMode(fieldText, selected, state.searchFilters)) {
+            is FindContentMode.Search -> SearchResults(
+                query = contentMode.spec.rawText,
                 results = results,
                 loadText = viewModel::textFor,
                 onScreenshotClick = openScreenshot,
             )
 
-            selected != null -> Column(modifier = Modifier.fillMaxSize()) {
+            is FindContentMode.ScopedBrowse -> Column(modifier = Modifier.fillMaxSize()) {
                 if (selectedIds.isNotEmpty()) {
                     // Replaces the folder header while selecting, so the same actions
                     // are available here as on the shelf.
@@ -403,7 +492,7 @@ fun SearchScreen(
                         }
                         Text(
                             text = browsingFolder?.name
-                                ?: browsingCategoryRes?.let { stringResource(it) }
+                                ?: browsingCategoryLabel
                                 ?: "",
                             style = MaterialTheme.typography.titleMedium,
                             modifier = Modifier.weight(1f),
@@ -455,7 +544,7 @@ fun SearchScreen(
                 }
             }
 
-            else -> Column(modifier = Modifier.fillMaxSize()) {
+            FindContentMode.Overview -> Column(modifier = Modifier.fillMaxSize()) {
                 if (selectedFolderIds.isNotEmpty()) {
                     FolderSelectionBar(
                         count = selectedFolderIds.size,
@@ -463,7 +552,7 @@ fun SearchScreen(
                         onDelete = viewModel::onDeleteFoldersRequested,
                     )
                 } else {
-                    SourceAppRow(
+                    TextShortcutRow(
                         onPick = { keyword ->
                             fieldText = keyword
                             viewModel.onQueryChange(keyword)
@@ -492,24 +581,116 @@ fun SearchScreen(
     }
 }
 
+/** Compact controls shown only while searching/scoped or after the filter affordance is used. */
+@Composable
+private fun SearchFilterBar(
+    scopeLabel: String?,
+    filters: SearchFilterState,
+    showFilterChoices: Boolean,
+    showClearAll: Boolean,
+    onClearScope: () -> Unit,
+    onDateRangeSelected: (SearchDateRange) -> Unit,
+    onHasLinkChanged: (Boolean) -> Unit,
+    onHasAmountChanged: (Boolean) -> Unit,
+    onHasCodeChanged: (Boolean) -> Unit,
+    onClearFilters: () -> Unit,
+    onClearAll: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 12.dp, vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        scopeLabel?.let { label ->
+            InputChip(
+                selected = true,
+                onClick = onClearScope,
+                label = { Text(label, maxLines = 1) },
+                trailingIcon = {
+                    Icon(
+                        Icons.Outlined.Close,
+                        contentDescription = stringResource(R.string.search_scope_remove),
+                        modifier = Modifier.size(18.dp),
+                    )
+                },
+            )
+        }
+
+        if (showFilterChoices) {
+            listOf(
+                SearchDateRange.LAST_7_DAYS to R.string.search_date_7_days,
+                SearchDateRange.LAST_30_DAYS to R.string.search_date_30_days,
+                SearchDateRange.LAST_YEAR to R.string.search_date_year,
+            ).forEach { (range, labelRes) ->
+                FilterChip(
+                    selected = filters.dateRange == range,
+                    onClick = { onDateRangeSelected(range) },
+                    label = { Text(stringResource(labelRes)) },
+                )
+            }
+
+            FilterChip(
+                selected = filters.hasLink,
+                onClick = { onHasLinkChanged(!filters.hasLink) },
+                label = { Text(stringResource(R.string.search_has_link)) },
+            )
+            FilterChip(
+                selected = filters.hasAmount,
+                onClick = { onHasAmountChanged(!filters.hasAmount) },
+                label = { Text(stringResource(R.string.search_has_amount)) },
+            )
+            FilterChip(
+                selected = filters.hasCode,
+                onClick = { onHasCodeChanged(!filters.hasCode) },
+                label = { Text(stringResource(R.string.search_has_code)) },
+            )
+
+            if (filters.isActive) {
+                TextButton(onClick = onClearFilters) {
+                    Text(stringResource(R.string.search_clear_filters))
+                }
+            }
+        }
+        if (showClearAll) {
+            TextButton(onClick = onClearAll) {
+                Text(stringResource(R.string.search_clear_all))
+            }
+        }
+    }
+}
+
 /**
- * Quick filters by the app a screenshot came from.
+ * Shortcuts for visible brand names in stored OCR text.
  *
- * Deliberately not stored per screenshot: each chip runs a text search for the app's
- * name, which the recogniser has already read from the app's own on-screen chrome. No
- * extra index, no database change, and it combines naturally with the rest of search.
+ * These do not claim which app produced a screenshot. Each chip only types the
+ * displayed brand keyword into ordinary full-text search.
  */
 @Composable
-private fun SourceAppRow(onPick: (String) -> Unit, modifier: Modifier = Modifier) {
+private fun TextShortcutRow(onPick: (String) -> Unit, modifier: Modifier = Modifier) {
+    val shortcuts = listOf(
+        stringResource(R.string.find_text_shortcut_whatsapp) to "whatsapp",
+        stringResource(R.string.find_text_shortcut_instagram) to "instagram",
+        stringResource(R.string.find_text_shortcut_facebook) to "facebook",
+        stringResource(R.string.find_text_shortcut_reddit) to "reddit",
+        stringResource(R.string.find_text_shortcut_telegram) to "telegram",
+        stringResource(R.string.find_text_shortcut_snapchat) to "snapchat",
+        stringResource(R.string.find_text_shortcut_youtube) to "youtube",
+        stringResource(R.string.find_text_shortcut_x_twitter) to "twitter",
+    )
+
     Column(modifier = modifier) {
-        SectionLabel(stringResource(R.string.find_section_apps))
+        SectionLabel(stringResource(R.string.find_section_text_shortcuts))
         Row(
             modifier = Modifier
                 .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            SOURCE_APPS.forEach { (label, keyword) ->
+            shortcuts.forEach { (label, keyword) ->
                 SuggestionChip(
                     onClick = { onPick(keyword) },
                     label = { Text(label) },
@@ -518,18 +699,6 @@ private fun SourceAppRow(onPick: (String) -> Unit, modifier: Modifier = Modifier
         }
     }
 }
-
-/** App label to the search keyword that finds its screenshots. */
-private val SOURCE_APPS: List<Pair<String, String>> = listOf(
-    "WhatsApp" to "whatsapp",
-    "Instagram" to "instagram",
-    "Facebook" to "facebook",
-    "Reddit" to "reddit",
-    "Telegram" to "telegram",
-    "Snapchat" to "snapchat",
-    "YouTube" to "youtube",
-    "X" to "twitter",
-)
 
 /** Folders first, then automatic categories. */
 @Composable
@@ -942,7 +1111,11 @@ private fun SearchResults(
     if (results.itemCount == 0) {
         EmptyState(
             icon = Icons.Outlined.Search,
-            title = stringResource(R.string.search_no_results_title, query),
+            title = if (query.isBlank()) {
+                stringResource(R.string.search_filtered_no_results_title)
+            } else {
+                stringResource(R.string.search_no_results_title, query)
+            },
             description = stringResource(R.string.search_no_results_body),
         )
         return
@@ -969,6 +1142,20 @@ private fun SearchResults(
     }
 }
 
+internal data class SearchResultTextKey(
+    val screenshotId: Long,
+    val indexedAt: Long?,
+    val indexState: IndexState,
+)
+
+/** Changes whenever a row can have gained or replaced recognised text. */
+internal fun searchResultTextKey(screenshot: Screenshot): SearchResultTextKey =
+    SearchResultTextKey(
+        screenshotId = screenshot.id,
+        indexedAt = screenshot.indexedAt,
+        indexState = screenshot.indexState,
+    )
+
 @Composable
 private fun SearchResultRow(
     screenshot: Screenshot,
@@ -977,8 +1164,12 @@ private fun SearchResultRow(
     onClick: () -> Unit,
 ) {
     // Text is fetched per visible row rather than joined into the paged query, so
-    // scrolling never drags kilobytes of OCR text per item into memory.
-    val text by produceState<String?>(initialValue = null, screenshot.id) {
+    // scrolling never drags kilobytes of OCR text per item into memory. The key also
+    // carries indexing revision state: a date-only result can remain the same row
+    // while Paging invalidation reports that OCR has just finished.
+    val textKey = searchResultTextKey(screenshot)
+    val text by produceState<String?>(initialValue = null, textKey) {
+        value = null
         value = loadText()
     }
 

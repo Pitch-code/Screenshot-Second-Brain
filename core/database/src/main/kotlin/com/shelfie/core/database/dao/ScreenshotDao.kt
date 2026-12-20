@@ -8,6 +8,7 @@ import androidx.room.Query
 import androidx.room.RawQuery
 import androidx.room.Transaction
 import androidx.sqlite.db.SupportSQLiteQuery
+import com.shelfie.core.database.SearchSqlQuery
 import com.shelfie.core.database.ShelfQuery
 import com.shelfie.core.database.entity.FolderEntity
 import com.shelfie.core.database.entity.ScreenshotEntity
@@ -16,6 +17,7 @@ import com.shelfie.core.model.CategorySource
 import com.shelfie.core.model.IndexState
 import com.shelfie.core.model.ScreenshotAction
 import com.shelfie.core.model.ScreenshotCategory
+import com.shelfie.core.model.SearchSpec
 import com.shelfie.core.model.ShelfFilter
 import com.shelfie.core.model.ShelfSortOrder
 import kotlinx.coroutines.flow.Flow
@@ -841,18 +843,21 @@ interface ScreenshotDao {
     ): PagingSource<Int, ScreenshotEntity> = pagedShelfRaw(ShelfQuery.shelf(filter, sort))
 
     /**
-     * Full-text search. Joins the FTS table on rowid, then orders by recency so
-     * that equally-relevant matches surface the most recent screenshot first.
+     * Ranked full-text and structured search.
+     *
+     * Both tables are observed: changing screenshot metadata can alter scope/date
+     * membership, while replacing OCR text can alter candidates, rank, or entity
+     * filters. [SearchSqlQuery] binds every runtime value.
      */
-    @Query(
-        """
-        SELECT s.* FROM screenshots AS s
-        JOIN screenshot_text_fts AS f ON s.id = f.rowid
-        WHERE screenshot_text_fts MATCH :query AND s.is_deleted = 0
-        ORDER BY s.date_added DESC
-        """,
-    )
-    fun search(query: String): PagingSource<Int, ScreenshotEntity>
+    @RawQuery(observedEntities = [ScreenshotEntity::class, ScreenshotTextEntity::class])
+    fun searchRaw(query: SupportSQLiteQuery): PagingSource<Int, ScreenshotEntity>
+
+    /** Typed entry point that keeps raw SQL inside the database module. */
+    fun search(
+        spec: SearchSpec,
+        dateCutoffEpochSeconds: Long?,
+    ): PagingSource<Int, ScreenshotEntity>? =
+        SearchSqlQuery.search(spec, dateCutoffEpochSeconds)?.let(::searchRaw)
 
     @Query("SELECT text FROM screenshot_text_fts WHERE rowid = :screenshotId")
     suspend fun textFor(screenshotId: Long): String?
