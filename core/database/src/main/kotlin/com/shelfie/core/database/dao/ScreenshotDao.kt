@@ -374,6 +374,113 @@ interface ScreenshotDao {
     )
     suspend fun requeueAllIndexed(): Int
 
+    // ------------------------------------------------ classification refresh
+
+    /**
+     * Repairs pre-provenance photo rows before text-only reclassification runs.
+     *
+     * Early visual fallback rows used the SQL default AUTOMATIC_TEXT and version 0.
+     * Marking known visual categories here prevents empty stored text from turning
+     * them into NOT_SORTED. Only live INDEXED rows are repaired; MANUAL and
+     * USER_RULE ownership are intentionally excluded.
+     */
+    @Query(
+        """
+        UPDATE screenshots
+        SET category_source = 'AUTOMATIC_VISUAL',
+            classifier_version = :classifierVersion,
+            matched_rule_id = NULL,
+            category_score = 0,
+            category_margin = 0
+        WHERE is_deleted = 0
+          AND index_state = 'INDEXED'
+          AND classifier_version < :classifierVersion
+          AND category IN (
+            'PHOTOS', 'PETS_ANIMALS', 'VEHICLES', 'FOOD_PHOTOS',
+            'NATURE_SCENERY', 'FASHION_OUTFITS', 'NOTES_PHOTO'
+          )
+          AND category_source IN (
+            'AUTOMATIC_TEXT', 'AUTOMATIC_ENTITY', 'AUTOMATIC_VISUAL', 'UNSORTED'
+          )
+        """,
+    )
+    suspend fun normalizeLegacyVisualClassifications(classifierVersion: Int): Int
+
+    /**
+     * A bounded page of stored OCR text whose automatic classification is stale.
+     * Only live INDEXED rows are eligible. INNER JOIN is deliberate: rows without
+     * stored text cannot be refreshed without OCR and do not belong in this
+     * classification-only path.
+     */
+    @Query(
+        """
+        SELECT s.id AS id, f.text AS text
+        FROM screenshots AS s
+        JOIN screenshot_text_fts AS f ON s.id = f.rowid
+        WHERE s.is_deleted = 0
+          AND s.index_state = 'INDEXED'
+          AND s.classifier_version < :classifierVersion
+          AND s.category_source NOT IN ('MANUAL', 'AUTOMATIC_VISUAL')
+        ORDER BY s.id ASC
+        LIMIT :limit
+        """,
+    )
+    suspend fun nextClassificationRefreshCandidates(
+        classifierVersion: Int,
+        limit: Int,
+    ): List<ClassificationRefreshCandidate>
+
+    @Query(
+        """
+        SELECT COUNT(*)
+        FROM screenshots AS s
+        JOIN screenshot_text_fts AS f ON s.id = f.rowid
+        WHERE s.is_deleted = 0
+          AND s.index_state = 'INDEXED'
+          AND s.classifier_version < :classifierVersion
+          AND s.category_source NOT IN ('MANUAL', 'AUTOMATIC_VISUAL')
+        """,
+    )
+    suspend fun classificationRefreshCandidateCount(classifierVersion: Int): Int
+
+    /**
+     * Replaces only classifier-owned columns. The live-state, ownership, and version
+     * predicates repeat the selection boundary so an indexing claim, concurrent
+     * manual move, visual repair, deletion, or newer refresh wins without touching
+     * OCR, state, quality, folder, or file data.
+     */
+    @Query(
+        """
+        UPDATE screenshots
+        SET category = :category,
+            category_confidence = :confidence,
+            category_source = :categorySource,
+            category_score = :categoryScore,
+            category_margin = :categoryMargin,
+            matched_rule_id = :matchedRuleId,
+            classifier_version = :classifierVersion,
+            primary_value = :primaryValue,
+            primary_action = :primaryAction
+        WHERE id = :id
+          AND is_deleted = 0
+          AND index_state = 'INDEXED'
+          AND classifier_version < :classifierVersion
+          AND category_source NOT IN ('MANUAL', 'AUTOMATIC_VISUAL')
+        """,
+    )
+    suspend fun updateClassificationOnly(
+        id: Long,
+        category: ScreenshotCategory,
+        confidence: Float,
+        categorySource: CategorySource,
+        categoryScore: Float,
+        categoryMargin: Float,
+        matchedRuleId: Long?,
+        classifierVersion: Int,
+        primaryValue: String?,
+        primaryAction: ScreenshotAction?,
+    ): Int
+
     /**
      * Applies a manual re-categorisation in one statement. Clearing the rule id,
      * classifier evidence, and folder is part of the same atomic write as MANUAL
@@ -1096,6 +1203,12 @@ data class ExportRow(
 data class IdText(
     val id: Long,
     val text: String?,
+)
+
+/** One stale automatic row and its already-stored OCR text. */
+data class ClassificationRefreshCandidate(
+    val id: Long,
+    val text: String,
 )
 
 /** Backs the category chips; only categories with enough matches are shown. */

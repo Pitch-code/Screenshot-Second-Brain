@@ -179,7 +179,8 @@ Ranked by likelihood in this specific app:
 12. **Config change / process death during indexing** → all progress in Room, never in memory
 
 ### Testing gate before every release
-- Unit tests on `:core:classify` with a fixture corpus of real screenshot text (aim for 200+ samples)
+- Locked synthetic OCR-text regressions in `:core:classify`; these are change-detection tests, not production accuracy evidence
+- Pending production classifier gate: at least 200 explicitly consented real screenshot images through the decoder, OCR, and classifier on a device; see `docs/10-classifier-validation.md`
 - Room migration tests
 - Macrobenchmark: cold start + Shelf scroll
 - Manual: 5,000-image library on a 4GB device, permission-denied path, permission-revoked-mid-session path, airplane mode, storage-full

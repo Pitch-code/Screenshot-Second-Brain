@@ -17,6 +17,7 @@ Android app that makes every screenshot on your phone searchable and actionable,
 | [`docs/05-roadmap-and-tasks.md`](docs/05-roadmap-and-tasks.md) | 8 phases, 40 tasks with explicit ownership, gates, timeline, critical path |
 | [`docs/06-play-store-compliance.md`](docs/06-play-store-compliance.md) | Deadlines, the photo-permission declaration, Data Safety answers, pre-submission checklist |
 | [`docs/08-run-on-device.md`](docs/08-run-on-device.md) | **Start here to actually run it.** Build, install, and a priority-ordered list of what to test first |
+| [`docs/10-classifier-validation.md`](docs/10-classifier-validation.md) | What the synthetic regression corpus covers and why the consented real-image production gate is still pending |
 | [`docs/07-localisation.md`](docs/07-localisation.md) | Localisation status, why translations are not machine-generated, and how to add a language |
 | [`legal/privacy-policy.md`](legal/privacy-policy.md) | Publishable policy template *(needs legal review)* |
 | [`store/listing-copy.md`](store/listing-copy.md) | Title, descriptions, screenshot sequence, ASO targets |
@@ -33,7 +34,7 @@ Android app that makes every screenshot on your phone searchable and actionable,
 
 1. **Trademark-check the name** — Play Store, [Indian IP](https://tmrsearch.ipindia.gov.in/tmrpublicsearch/), [USPTO](https://tmsearch.uspto.gov/), domain. I could not verify this.
 2. **Register Android developer verification** — deadline **Sept 30, 2026**, or apps face removal from Play. Pure paperwork, do it now.
-3. **Collect ~200 real screenshots** as a classifier fixture corpus. Task 1.4 cannot be tuned without it.
+3. **Run the pending real-image classifier gate** with at least 200 explicitly consented screenshots on a device. The synthetic text corpus does not satisfy this gate; see [`docs/10-classifier-validation.md`](docs/10-classifier-validation.md).
 
 ## Two hard deadlines
 
@@ -258,10 +259,11 @@ at a public HTTPS URL. Ready-to-paste content is in
 ### Not yet verified
 
 Nothing has run on a physical device or emulator — only build, lint and unit
-tests. Specifically unverified: real OCR accuracy on real screenshots, the
-sub-10-second Tier 1 target, the actual memory ceiling, grid scroll performance
+tests. Specifically unverified: real OCR and classifier accuracy on real screenshots,
+the sub-10-second Tier 1 target, the actual memory ceiling, grid scroll performance
 against a 5,000-item library, and whether the idle+charging constraints behave
-as intended across OEM skins.
+as intended across OEM skins. The synthetic classifier regression suite is not a
+substitute for the consented image gate in `docs/10-classifier-validation.md`.
 
 No Compose UI tests yet, so the screens are compile-verified only. The 118 unit
 tests cover pure logic: classification, entity extraction, search tokenisation

@@ -6,11 +6,7 @@ import com.shelfie.core.model.ScreenshotAction
 import com.shelfie.core.model.ScreenshotCategory
 import org.junit.Test
 
-/**
- * Text samples here are written to mirror what real screenshots actually
- * contain, because the roadmap gate for this module is accuracy against a
- * realistic corpus rather than against tidy synthetic strings.
- */
+/** Focused synthetic unit fixtures for classifier mechanics and regressions. */
 class ScreenshotClassifierTest {
 
     private val classifier = ScreenshotClassifier()
@@ -36,6 +32,8 @@ class ScreenshotClassifierTest {
         assertThat(result.classifierVersion).isEqualTo(ScreenshotClassifier.VERSION)
         assertThat(result.primaryValue).isEqualTo("1,240.50")
         assertThat(result.confidence).isGreaterThan(0.6)
+        assertThat(result.confidence).isWithin(0.000_001)
+            .of(result.rawScore / (result.rawScore + 6.0))
     }
 
     @Test
@@ -58,6 +56,28 @@ class ScreenshotClassifierTest {
         assertThat(result.category).isEqualTo(ScreenshotCategory.OTP_CODES)
         assertThat(result.primaryValue).isEqualTo("483920")
         assertThat(result.primaryAction).isEqualTo(ScreenshotAction.COPY_CODE)
+    }
+
+    @Test
+    fun `classifies valid Hindi and Marathi otp phrases`() {
+        val hindi = classifier.classify("आपका सत्यापन कोड 381204 है। इसे साझा न करें।")
+        val marathi = classifier.classify("तुमचा पडताळणी कोड 729144 आहे")
+
+        assertThat(hindi.category).isEqualTo(ScreenshotCategory.OTP_CODES)
+        assertThat(hindi.primaryValue).isEqualTo("381204")
+        assertThat(marathi.category).isEqualTo(ScreenshotCategory.OTP_CODES)
+        assertThat(marathi.primaryValue).isEqualTo("729144")
+    }
+
+    @Test
+    fun `otp substring traps remain unsorted`() {
+        val hotpot = classifier.classify("Hotpot 112233")
+        val hotplate = classifier.classify("Hotplate model 445566")
+
+        assertThat(hotpot.category).isEqualTo(ScreenshotCategory.NOT_SORTED)
+        assertThat(hotpot.entities.otpCodes).isEmpty()
+        assertThat(hotplate.category).isEqualTo(ScreenshotCategory.NOT_SORTED)
+        assertThat(hotplate.entities.otpCodes).isEmpty()
     }
 
     // ------------------------------------------------------------- tickets
@@ -325,12 +345,97 @@ class ScreenshotClassifierTest {
     // ------------------------------------------------------------ fallback
 
     @Test
-    fun `falls back to payments when only an amount is present`() {
+    fun `a bare amount stays unsorted while its entity remains available`() {
         val result = classifier.classify("₹250")
-        assertThat(result.category).isEqualTo(ScreenshotCategory.PAYMENTS)
-        assertThat(result.source).isEqualTo(CategorySource.AUTOMATIC_ENTITY)
-        assertThat(result.rawScore).isEqualTo(0.0)
-        assertThat(result.confidence).isLessThan(0.5)
+
+        assertThat(result.category).isEqualTo(ScreenshotCategory.NOT_SORTED)
+        assertThat(result.source).isEqualTo(CategorySource.UNSORTED)
+        assertThat(result.entities.amounts).containsExactly("250")
+        assertThat(result.primaryAction).isEqualTo(ScreenshotAction.COPY_TEXT)
+    }
+
+    @Test
+    fun `contextual otp and explicit pnr remain the only entity fallbacks`() {
+        val otp = classifier.classify("auth code: 483920")
+        val pnr = classifier.classify("PNR: 2456AB7890")
+
+        assertThat(otp.category).isEqualTo(ScreenshotCategory.OTP_CODES)
+        assertThat(otp.source).isEqualTo(CategorySource.AUTOMATIC_ENTITY)
+        assertThat(otp.rawScore).isEqualTo(2.0)
+        assertThat(otp.confidence).isEqualTo(0.25)
+        assertThat(otp.entities.otpCodes).containsExactly("483920")
+        assertThat(pnr.category).isEqualTo(ScreenshotCategory.TICKETS)
+        assertThat(pnr.entities.pnrCodes).containsExactly("2456AB7890")
+    }
+
+    @Test
+    fun `product and menu prices are not payment evidence`() {
+        val productPrice = classifier.classify("Cotton shirt size M ₹799")
+        val menuPrice = classifier.classify("Cafe menu Masala dosa ₹120 Cold coffee ₹90")
+
+        assertThat(productPrice.category).isEqualTo(ScreenshotCategory.NOT_SORTED)
+        assertThat(menuPrice.category).isEqualTo(ScreenshotCategory.NOT_SORTED)
+        assertThat(productPrice.entities.amounts).contains("799")
+        assertThat(menuPrice.entities.amounts).containsAtLeast("120", "90")
+    }
+
+    @Test
+    fun `generic support and order references are not payments`() {
+        val support = classifier.classify("Support reference no: HELP12345. We will reply soon.")
+        val order = classifier.classify("Order reference no: ORD987654 has been received")
+
+        assertThat(support.category).isEqualTo(ScreenshotCategory.NOT_SORTED)
+        assertThat(order.category).isEqualTo(ScreenshotCategory.NOT_SORTED)
+        assertThat(support.entities.referenceIds).contains("HELP12345")
+        assertThat(order.entities.referenceIds).contains("ORD987654")
+    }
+
+    @Test
+    fun `a generic password is not a wifi credential`() {
+        val result = classifier.classify("Account password: Hunter2Guest!")
+
+        assertThat(result.category).isEqualTo(ScreenshotCategory.NOT_SORTED)
+        assertThat(result.entities.passwords).contains("Hunter2Guest!")
+        assertThat(result.primaryAction).isEqualTo(ScreenshotAction.COPY_TEXT)
+    }
+
+    @Test
+    fun `bare phone order and account numbers are not contacts`() {
+        val bare = classifier.classify("9876543210")
+        val order = classifier.classify("Order number 9876543210")
+        val account = classifier.classify("Account number 9123456789")
+
+        assertThat(bare.category).isEqualTo(ScreenshotCategory.NOT_SORTED)
+        assertThat(order.category).isEqualTo(ScreenshotCategory.NOT_SORTED)
+        assertThat(account.category).isEqualTo(ScreenshotCategory.NOT_SORTED)
+        assertThat(bare.entities.phoneNumbers).isNotEmpty()
+        assertThat(order.entities.phoneNumbers).isNotEmpty()
+        assertThat(account.entities.phoneNumbers).isNotEmpty()
+    }
+
+    @Test
+    fun `equal weighted contenders abstain and preserve link action`() {
+        val result = classifier.classify("Goodreads exam https://example.com/list")
+
+        assertThat(result.category).isEqualTo(ScreenshotCategory.NOT_SORTED)
+        assertThat(result.source).isEqualTo(CategorySource.UNSORTED)
+        assertThat(result.rawScore).isEqualTo(result.runnerUpScore)
+        assertThat(result.scoreMargin).isEqualTo(0.0)
+        assertThat(result.entities.urls).isNotEmpty()
+        assertThat(result.primaryAction).isEqualTo(ScreenshotAction.OPEN_LINK)
+    }
+
+    @Test
+    fun `winner margin is configurable`() {
+        val strict = ScreenshotClassifier(
+            policy = ClassificationPolicy(minimumWinnerMargin = 2.0),
+        )
+
+        // BOOKS scores 4.5 (Goodreads + reading), STUDY scores 3 (exam).
+        val result = strict.classify("Goodreads reading exam")
+
+        assertThat(result.category).isEqualTo(ScreenshotCategory.NOT_SORTED)
+        assertThat(result.scoreMargin).isWithin(0.001).of(1.5)
     }
 
     @Test
@@ -363,41 +468,4 @@ class ScreenshotClassifierTest {
         assertThat(first).isEqualTo(second)
     }
 
-    // --------------------------------------------------- accuracy corpus gate
-
-    @Test
-    fun `meets the accuracy gate across a mixed corpus`() {
-        val corpus: List<Pair<String, ScreenshotCategory>> = listOf(
-            "Payment successful ₹340 paid to Zomato via UPI" to ScreenshotCategory.PAYMENTS,
-            "₹12,500 debited from your bank account. UTR 552341009812" to ScreenshotCategory.PAYMENTS,
-            "PhonePe transaction successful. Amount ₹75. Ref no 4432190087" to ScreenshotCategory.PAYMENTS,
-            "204512 is your OTP. Do not share with anyone." to ScreenshotCategory.OTP_CODES,
-            "Your verification code is 8891. Expires in 5 minutes" to ScreenshotCategory.OTP_CODES,
-            "IRCTC PNR 4412398760 Coach S4 Seat 18 departure 02 Sep 2026" to ScreenshotCategory.TICKETS,
-            "Boarding pass IndiGo 6E-234 Gate 14 Departure 08:20" to ScreenshotCategory.TICKETS,
-            "SSID HomeNet_5G network key Summer#2026rain" to ScreenshotCategory.WIFI_PASSWORDS,
-            "Add to cart. Nykaa. Offer price ₹649. Free delivery" to ScreenshotCategory.PRODUCTS,
-            "Ingredients 2 cups rice 1 tsp salt preheat oven serves 3" to ScreenshotCategory.RECIPES,
-            "Telegram last seen recently forwarded from channel" to ScreenshotCategory.CHATS,
-            "PAN Card Permanent Account Number Date of Birth 04/07/1988" to ScreenshotCategory.GOVERNMENT_IDS,
-            "Uber 3.1 km away ETA 7 min get directions" to ScreenshotCategory.PLACES,
-            "Semester 4 syllabus chapter 6 assignment marks 25" to ScreenshotCategory.STUDY,
-            "Add to contacts mobile no 7012345678" to ScreenshotCategory.CONTACTS,
-            "Amazon.in Apple iPhone 15 M.R.P. ₹79,900 ₹69,999 Add to Cart Buy Now Sold by Appario Retail" to ScreenshotCategory.PRODUCTS,
-            "Myntra Roadster T-shirt ₹599 ₹1,299 54% OFF ADD TO BAG" to ScreenshotCategory.PRODUCTS,
-            "Government of West Bengal Ration Card Fair Price Shop Public Distribution System" to ScreenshotCategory.GOVERNMENT_IDS,
-            "Union of India Driving Licence DL No MH12 Ministry of Road Transport" to ScreenshotCategory.GOVERNMENT_IDS,
-            "OYO Hotel booking confirmed check-in date 12 Aug 2 nights stay Delhi" to ScreenshotCategory.TRAVEL,
-            "Google Fit steps today 8432 calories burned 320 kcal heart rate 72 bpm" to ScreenshotCategory.HEALTH,
-            "Goodreads currently reading Atomic Habits paperback book review" to ScreenshotCategory.BOOKS,
-            "reddit r/india posted by u/someone 2.4k upvotes 312 comments" to ScreenshotCategory.LINKS_ARTICLES,
-        )
-
-        val correct = corpus.count { (text, expected) ->
-            classifier.classify(text).category == expected
-        }
-        val accuracy = correct.toDouble() / corpus.size
-
-        assertThat(accuracy).isAtLeast(0.85)
-    }
 }

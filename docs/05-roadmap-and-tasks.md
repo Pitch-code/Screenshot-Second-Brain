@@ -30,7 +30,7 @@ Effort is in ideal focused days for one experienced Android developer.
 | 1.1 | MediaStore query layer + screenshot identification heuristics (multi-OEM folder names + display-dimension match) | **`:core:media`** — all `MediaStore` access | Returns correct set on 3 different OEM devices |
 | 1.2 | ContentObserver + **watermark reconcile** + 6h periodic safety-net worker | `:core:media` observer/reconcile | New screenshot appears within 3s; kill process, take 2 shots, relaunch → both appear |
 | 1.3 | OCR wrapper: ML Kit v2 behind interface, **downsample-before-decode**, single-in-flight semaphore | **`:core:ocr` entirely** | 500 images processed, peak memory <180MB, zero OOM |
-| 1.4 | Classifier: regex + weighted keyword scoring, entity extractors (amount, date, OTP, URL, phone, PNR) | **`:core:classify` entirely** — pure Kotlin | ≥85% correct on a 200-sample fixture corpus |
+| 1.4 | Classifier: regex + weighted keyword scoring, entity extractors (amount, date, OTP, URL, phone, PNR) | **`:core:classify` entirely** — pure Kotlin | Locked synthetic regressions pass; production accuracy remains pending the consented 200-real-image device gate |
 | 1.5 | Rule engine: user rules stored, evaluated, always override built-ins | `:core:classify` rule evaluation | User rule beats built-in detector in unit test |
 | 1.6 | **Three-tier scheduler**: Tier 1 foreground / Tier 2 expedited / Tier 3 idle+charging, chunked + checkpointed | `:core:media` scheduling, WorkManager setup | 5,000-image library: shelf populated <10s, backlog resumes after reboot |
 
@@ -142,6 +142,6 @@ Week 7    Phase 7 + closed testing
 
 - Build **engine before UI**. Building UI first means rebuilding it once the data shape settles.
 - Build **Limited Mode in Phase 3, not as a patch**. Retrofitting a permission-denied path into a finished app touches every screen.
-- Build the **classifier fixture corpus first** (collect 200 real screenshots before writing 1.4). Without it you're tuning blind.
+- **Do not treat the synthetic classifier corpus as production validation.** The production gate still requires at least 200 explicitly consented real screenshot images through the on-device decoder, OCR, and classifier; see `docs/10-classifier-validation.md`.
 - **Never** let a `:feature:*` module import another. The moment you want to, the shared piece belongs in `:core:*`.
 - Write the **privacy policy in Phase 3**, when the data flows are settled and still fresh — not from memory at launch.

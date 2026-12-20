@@ -8,17 +8,19 @@ import com.shelfie.core.model.ScreenshotCategory
  * Turns recognised text into a category, a headline value, and an action.
  *
  * Order of authority:
- *   1. User rules — always win, because the user is never wrong about their own
- *      screenshots.
- *   2. Weighted signal scoring.
- *   3. Entity-only fallback — e.g. a bare amount with no other clues still
- *      lands in Payments rather than nowhere.
- *   4. NOT_SORTED.
+ *   1. User rules. The user's instruction is authoritative.
+ *   2. Weighted contextual evidence that clears both a category score floor and
+ *      the configured winner-versus-runner-up margin.
+ *   3. Entity-only fallback for contextual OTPs and explicitly labelled PNRs.
+ *   4. NOT_SORTED, with extracted entities and a useful action retained.
  *
- * Pure and deterministic: same text in, same result out, on every device.
+ * Pure and deterministic: the same text, rules, and policy always produce the
+ * same result. Automatic confidence is a bounded transform of an evidence score;
+ * it is not a calibrated probability.
  */
 class ScreenshotClassifier(
     private val extractor: EntityExtractor = EntityExtractor,
+    private val policy: ClassificationPolicy = ClassificationPolicy(),
 ) {
 
     fun classify(text: String, rules: List<UserRule> = emptyList()): Classification {
@@ -26,8 +28,8 @@ class ScreenshotClassifier(
 
         val entities = extractor.extract(text)
 
-        // 1. User rules take precedence, in declaration order. A rule has no
-        // weighted score: its provenance and stable id are the evidence.
+        // User rules take precedence in declaration order. Their confidence is an
+        // ownership marker, not a model probability or weighted evidence score.
         rules.firstOrNull { it.matches(text) }?.let { rule ->
             return Classification(
                 category = rule.category,
@@ -44,67 +46,73 @@ class ScreenshotClassifier(
             )
         }
 
-        // 2. Weighted scoring across all categories.
-        val scores = CategorySignals.table.mapValues { (_, signals) ->
-            signals.sumOf { it.score(text) }
-        }
-        val best = scores.maxByOrNull { it.value }
+        val context = SignalContext(text = text, entities = entities)
+        val ranked = CategorySignals.table
+            .map { (category, evidence) -> ScoredCategory(category, evidence.score(context)) }
+            .sortedWith(
+                compareByDescending<ScoredCategory> { it.score }
+                    // Only stabilises diagnostic evidence. A tie never files a
+                    // category because it cannot clear the margin below.
+                    .thenBy { it.category.name },
+            )
+        val best = ranked.firstOrNull()
+        val runnerUpScore = ranked.getOrNull(1)?.score ?: 0.0
 
-        if (best != null && best.value >= MIN_SCORE) {
-            val runnerUpScore = scores.asSequence()
-                .filter { it.key != best.key }
-                .maxOfOrNull { it.value }
-                ?: 0.0
-            return Classification(
-                category = best.key,
-                confidence = confidenceOf(best.value),
-                source = CategorySource.AUTOMATIC_TEXT,
-                rawScore = best.value,
+        if (best != null && best.score >= policy.minimumScoreFor(best.category)) {
+            val margin = (best.score - runnerUpScore).coerceAtLeast(0.0)
+            if (margin >= policy.minimumWinnerMargin) {
+                return automaticClassification(
+                    category = best.category,
+                    score = best.score,
+                    runnerUpScore = runnerUpScore,
+                    source = CategorySource.AUTOMATIC_TEXT,
+                    entities = entities,
+                    text = text,
+                )
+            }
+
+            // Equal and near-equal contenders abstain. Do not let the fallback
+            // silently turn an ambiguous weighted decision into an automatic one.
+            return unsorted(
+                entities = entities,
+                rawScore = best.score,
                 runnerUpScore = runnerUpScore,
-                scoreMargin = (best.value - runnerUpScore).coerceAtLeast(0.0),
-                primaryValue = primaryValueFor(best.key, entities, text),
-                primaryAction = primaryActionFor(best.key, entities),
-                entities = entities,
-                matchedRuleId = null,
-                classifierVersion = VERSION,
             )
         }
 
-        // 3. Entity-only fallback for screenshots with values but no vocabulary.
+        // Entity fallback is intentionally narrow. OTP extraction already requires
+        // a nearby OTP label, and PNR extraction requires an explicit PNR label.
+        // Prices, references, passwords, and phone-shaped numbers remain searchable
+        // evidence but never decide a category by themselves.
         entityOnlyCategory(entities)?.let { category ->
-            return Classification(
-                category = category,
-                confidence = 0.3,
-                source = CategorySource.AUTOMATIC_ENTITY,
-                // Entity priority is categorical, not a numeric score contest.
-                rawScore = 0.0,
-                runnerUpScore = 0.0,
-                scoreMargin = 0.0,
-                primaryValue = primaryValueFor(category, entities, text),
-                primaryAction = primaryActionFor(category, entities),
-                entities = entities,
-                matchedRuleId = null,
-                classifierVersion = VERSION,
-            )
+            val categoryScore = ranked.firstOrNull { it.category == category }?.score ?: 0.0
+            val strongestOther = ranked
+                .asSequence()
+                .filter { it.category != category }
+                .maxOfOrNull { it.score }
+                ?: 0.0
+
+            // If another category has comparable positive evidence, preserve the
+            // ambiguity rather than bypassing the configured margin.
+            if (strongestOther <= 0.0 ||
+                categoryScore - strongestOther >= policy.minimumWinnerMargin
+            ) {
+                val fallbackScore = categoryScore.takeIf { it > 0.0 } ?: ENTITY_FALLBACK_SCORE
+                return automaticClassification(
+                    category = category,
+                    score = fallbackScore,
+                    runnerUpScore = strongestOther,
+                    source = CategorySource.AUTOMATIC_ENTITY,
+                    entities = entities,
+                    text = text,
+                )
+            }
         }
 
-        // 4. Everything else. Still searchable, still gets a copy action.
-        return Classification(
-            category = ScreenshotCategory.NOT_SORTED,
-            confidence = 0.0,
-            source = CategorySource.UNSORTED,
-            rawScore = 0.0,
-            runnerUpScore = 0.0,
-            scoreMargin = 0.0,
-            primaryValue = null,
-            primaryAction = if (entities.urls.isNotEmpty()) {
-                ScreenshotAction.OPEN_LINK
-            } else {
-                ScreenshotAction.COPY_TEXT
-            },
+        return unsorted(
             entities = entities,
-            matchedRuleId = null,
-            classifierVersion = VERSION,
+            rawScore = best?.score ?: 0.0,
+            runnerUpScore = runnerUpScore,
         )
     }
 
@@ -131,20 +139,56 @@ class ScreenshotClassifier(
         )
     }
 
-    /**
-     * Saturating curve rather than a linear ratio: once several strong signals
-     * agree, extra matches shouldn't keep inflating the number.
-     */
+    private fun automaticClassification(
+        category: ScreenshotCategory,
+        score: Double,
+        runnerUpScore: Double,
+        source: CategorySource,
+        entities: ExtractedEntities,
+        text: String,
+    ): Classification = Classification(
+        category = category,
+        confidence = confidenceOf(score),
+        source = source,
+        rawScore = score,
+        runnerUpScore = runnerUpScore,
+        scoreMargin = (score - runnerUpScore).coerceAtLeast(0.0),
+        primaryValue = primaryValueFor(category, entities, text),
+        primaryAction = primaryActionFor(category, entities),
+        entities = entities,
+        matchedRuleId = null,
+        classifierVersion = VERSION,
+    )
+
+    private fun unsorted(
+        entities: ExtractedEntities,
+        rawScore: Double,
+        runnerUpScore: Double,
+    ): Classification = Classification(
+        category = ScreenshotCategory.NOT_SORTED,
+        confidence = 0.0,
+        source = CategorySource.UNSORTED,
+        rawScore = rawScore,
+        runnerUpScore = runnerUpScore,
+        scoreMargin = (rawScore - runnerUpScore).coerceAtLeast(0.0),
+        primaryValue = null,
+        primaryAction = if (entities.urls.isNotEmpty()) {
+            ScreenshotAction.OPEN_LINK
+        } else {
+            ScreenshotAction.COPY_TEXT
+        },
+        entities = entities,
+        matchedRuleId = null,
+        classifierVersion = VERSION,
+    )
+
+    /** Saturating score transform. This number is not a probability estimate. */
     private fun confidenceOf(score: Double): Double =
         (score / (score + SATURATION)).coerceIn(0.0, 1.0)
 
     private fun entityOnlyCategory(entities: ExtractedEntities): ScreenshotCategory? = when {
         entities.otpCodes.isNotEmpty() -> ScreenshotCategory.OTP_CODES
         entities.pnrCodes.isNotEmpty() -> ScreenshotCategory.TICKETS
-        entities.referenceIds.isNotEmpty() || entities.amounts.isNotEmpty() ->
-            ScreenshotCategory.PAYMENTS
-        entities.passwords.isNotEmpty() -> ScreenshotCategory.WIFI_PASSWORDS
-        entities.phoneNumbers.isNotEmpty() -> ScreenshotCategory.CONTACTS
         else -> null
     }
 
@@ -222,23 +266,9 @@ class ScreenshotClassifier(
     private fun numericValue(amount: String): Double =
         amount.replace(",", "").toDoubleOrNull() ?: 0.0
 
-    /** First line with real content, for categories with no obvious key value. */
     /**
-     * The first line worth putting on a tile.
-     *
-     * "Meaningful" used to mean only "between 3 and 60 characters", which let through
-     * whatever happened to be at the top of the text — and once reading order was
-     * fixed, what is at the top of a screenshot is the status bar. Tiles were labelled
-     * with the clock and the network speed: `2:03 2.00`, `2:03 0.62 Y…`.
-     *
-     * The status bar is now removed during extraction, which is the real fix. This is
-     * the second line of defence, because that removal is deliberately conservative and
-     * will sometimes leave one in — and a label is the most visible text in the app, so
-     * it should not be the first thing that clears a length check.
-     *
-     * A line has to be mostly letters to qualify. That rejects clocks, speeds, phone
-     * numbers and reference codes, none of which read as a title, while accepting
-     * ordinary content like a place or a company name.
+     * The first line worth putting on a tile. It must be mostly letters so a clock,
+     * network speed, phone number, or reference code cannot become the label.
      */
     private fun firstMeaningfulLine(text: String): String? =
         text.lineSequence()
@@ -251,25 +281,22 @@ class ScreenshotClassifier(
             }
             ?.take(60)
 
+    private data class ScoredCategory(
+        val category: ScreenshotCategory,
+        val score: Double,
+    )
+
     companion object {
-        /** Increment when classification semantics change and existing rows need re-indexing. */
-        const val VERSION = 1
+        /** Incremented for contextual gates, negative evidence, and abstention. */
+        const val VERSION = 2
 
-        /** Below this, scoring is treated as noise. */
-        private const val MIN_SCORE = 3.0
+        /** Conservative score assigned when contextual extraction is the only evidence. */
+        private const val ENTITY_FALLBACK_SCORE = 2.0
 
-        /** Controls how fast confidence approaches 1.0. */
+        /** Controls how fast the score transform approaches 1.0. */
         private const val SATURATION = 6.0
 
-        /** Fewest letters a line needs before it can be used as a tile label. */
         private const val MIN_LABEL_LETTERS = 4
-
-        /**
-         * Proportion of a candidate label that must be letters.
-         *
-         * Half rejects `2:03 YeD RI` — five letters in eleven characters — while
-         * accepting real content with a number in it, such as `Block 2, DLF Cyber City`.
-         */
         private const val MIN_LABEL_LETTER_RATIO = 0.5
     }
 }

@@ -194,9 +194,10 @@ the Tier 3 idle+charging constraints aren't holding.
 Open the shelf and just look. Do payment screenshots say *Payments* with the right
 amount? Do OTP screenshots show the code?
 
-This is where **your** screenshots will disagree with my synthetic test corpus.
-Note anything misfiled — that feedback is what makes the classifier real. The
-signal tables live in `core/classify/.../CategorySignals.kt`.
+This is where **your** screenshots will disagree with the synthetic text regression
+corpus. Note anything misfiled; that feedback is useful, but an informal check does not
+complete the consented 200-image production gate in `docs/10-classifier-validation.md`.
+The signal tables live in `core/classify/.../CategorySignals.kt`.
 
 ### 5. Limited Mode (Play compliance)
 Reinstall, and on the permission screen tap **"Pick screenshots manually
