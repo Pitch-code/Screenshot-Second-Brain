@@ -164,7 +164,7 @@ class ClassificationRefresherTest {
                 sizeBytes = 2_048,
                 width = 1080,
                 height = 2400,
-                indexState = IndexState.FAILED,
+                indexState = IndexState.INDEXED,
                 category = category,
                 categoryConfidence = if (source == CategorySource.MANUAL) 1f else 0.2f,
                 categorySource = source,
@@ -191,7 +191,7 @@ class ClassificationRefresherTest {
         folderId: Long,
     ) {
         assertThat(dao.textFor(row.id)).isEqualTo(text)
-        assertThat(row.indexState).isEqualTo(IndexState.FAILED)
+        assertThat(row.indexState).isEqualTo(IndexState.INDEXED)
         assertThat(row.attemptCount).isEqualTo(2)
         assertThat(row.perceptualHash).isEqualTo("fedcba9876543210")
         assertThat(row.blurScore).isEqualTo(38.25f)

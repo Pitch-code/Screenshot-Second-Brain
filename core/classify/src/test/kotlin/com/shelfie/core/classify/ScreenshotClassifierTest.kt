@@ -6,11 +6,7 @@ import com.shelfie.core.model.ScreenshotAction
 import com.shelfie.core.model.ScreenshotCategory
 import org.junit.Test
 
-/**
- * Text samples here are written to mirror what real screenshots actually
- * contain, because the roadmap gate for this module is accuracy against a
- * realistic corpus rather than against tidy synthetic strings.
- */
+/** Focused synthetic unit fixtures for classifier mechanics and regressions. */
 class ScreenshotClassifierTest {
 
     private val classifier = ScreenshotClassifier()
@@ -60,6 +56,28 @@ class ScreenshotClassifierTest {
         assertThat(result.category).isEqualTo(ScreenshotCategory.OTP_CODES)
         assertThat(result.primaryValue).isEqualTo("483920")
         assertThat(result.primaryAction).isEqualTo(ScreenshotAction.COPY_CODE)
+    }
+
+    @Test
+    fun `classifies valid Hindi and Marathi otp phrases`() {
+        val hindi = classifier.classify("आपका सत्यापन कोड 381204 है। इसे साझा न करें।")
+        val marathi = classifier.classify("तुमचा पडताळणी कोड 729144 आहे")
+
+        assertThat(hindi.category).isEqualTo(ScreenshotCategory.OTP_CODES)
+        assertThat(hindi.primaryValue).isEqualTo("381204")
+        assertThat(marathi.category).isEqualTo(ScreenshotCategory.OTP_CODES)
+        assertThat(marathi.primaryValue).isEqualTo("729144")
+    }
+
+    @Test
+    fun `otp substring traps remain unsorted`() {
+        val hotpot = classifier.classify("Hotpot 112233")
+        val hotplate = classifier.classify("Hotplate model 445566")
+
+        assertThat(hotpot.category).isEqualTo(ScreenshotCategory.NOT_SORTED)
+        assertThat(hotpot.entities.otpCodes).isEmpty()
+        assertThat(hotplate.category).isEqualTo(ScreenshotCategory.NOT_SORTED)
+        assertThat(hotplate.entities.otpCodes).isEmpty()
     }
 
     // ------------------------------------------------------------- tickets
@@ -450,41 +468,4 @@ class ScreenshotClassifierTest {
         assertThat(first).isEqualTo(second)
     }
 
-    // --------------------------------------------------- accuracy corpus gate
-
-    @Test
-    fun `meets the accuracy gate across a mixed corpus`() {
-        val corpus: List<Pair<String, ScreenshotCategory>> = listOf(
-            "Payment successful ₹340 paid to Zomato via UPI" to ScreenshotCategory.PAYMENTS,
-            "₹12,500 debited from your bank account. UTR 552341009812" to ScreenshotCategory.PAYMENTS,
-            "PhonePe transaction successful. Amount ₹75. Ref no 4432190087" to ScreenshotCategory.PAYMENTS,
-            "204512 is your OTP. Do not share with anyone." to ScreenshotCategory.OTP_CODES,
-            "Your verification code is 8891. Expires in 5 minutes" to ScreenshotCategory.OTP_CODES,
-            "IRCTC PNR 4412398760 Coach S4 Seat 18 departure 02 Sep 2026" to ScreenshotCategory.TICKETS,
-            "Boarding pass IndiGo 6E-234 Gate 14 Departure 08:20" to ScreenshotCategory.TICKETS,
-            "SSID HomeNet_5G network key Summer#2026rain" to ScreenshotCategory.WIFI_PASSWORDS,
-            "Add to cart. Nykaa. Offer price ₹649. Free delivery" to ScreenshotCategory.PRODUCTS,
-            "Ingredients 2 cups rice 1 tsp salt preheat oven serves 3" to ScreenshotCategory.RECIPES,
-            "Telegram last seen recently forwarded from channel" to ScreenshotCategory.CHATS,
-            "PAN Card Permanent Account Number Date of Birth 04/07/1988" to ScreenshotCategory.GOVERNMENT_IDS,
-            "Uber 3.1 km away ETA 7 min get directions" to ScreenshotCategory.PLACES,
-            "Semester 4 syllabus chapter 6 assignment marks 25" to ScreenshotCategory.STUDY,
-            "Add to contacts mobile no 7012345678" to ScreenshotCategory.CONTACTS,
-            "Amazon.in Apple iPhone 15 M.R.P. ₹79,900 ₹69,999 Add to Cart Buy Now Sold by Appario Retail" to ScreenshotCategory.PRODUCTS,
-            "Myntra Roadster T-shirt ₹599 ₹1,299 54% OFF ADD TO BAG" to ScreenshotCategory.PRODUCTS,
-            "Government of West Bengal Ration Card Fair Price Shop Public Distribution System" to ScreenshotCategory.GOVERNMENT_IDS,
-            "Union of India Driving Licence DL No MH12 Ministry of Road Transport" to ScreenshotCategory.GOVERNMENT_IDS,
-            "OYO Hotel booking confirmed check-in date 12 Aug 2 nights stay Delhi" to ScreenshotCategory.TRAVEL,
-            "Google Fit steps today 8432 calories burned 320 kcal heart rate 72 bpm" to ScreenshotCategory.HEALTH,
-            "Goodreads currently reading Atomic Habits paperback book review" to ScreenshotCategory.BOOKS,
-            "reddit r/india posted by u/someone 2.4k upvotes 312 comments" to ScreenshotCategory.LINKS_ARTICLES,
-        )
-
-        val correct = corpus.count { (text, expected) ->
-            classifier.classify(text).category == expected
-        }
-        val accuracy = correct.toDouble() / corpus.size
-
-        assertThat(accuracy).isAtLeast(0.85)
-    }
 }

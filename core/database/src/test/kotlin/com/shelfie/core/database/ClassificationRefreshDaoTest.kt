@@ -40,10 +40,10 @@ class ClassificationRefreshDaoTest {
     fun tearDown() = database.close()
 
     @Test
-    fun `classification-only update preserves text state quality folder and file metadata`() = runTest {
+    fun `classification-only update preserves indexed state text quality folder and file metadata`() = runTest {
         val originalText = "Payment successful ₹840 paid to Neha via UPI"
         val id = insert(
-            state = IndexState.FAILED,
+            state = IndexState.INDEXED,
             category = ScreenshotCategory.NOT_SORTED,
             source = CategorySource.UNSORTED,
             classifierVersion = 1,
@@ -77,7 +77,7 @@ class ClassificationRefreshDaoTest {
         assertThat(saved.primaryValue).isEqualTo("840")
 
         assertThat(dao.textFor(id)).isEqualTo(originalText)
-        assertThat(saved.indexState).isEqualTo(IndexState.FAILED)
+        assertThat(saved.indexState).isEqualTo(IndexState.INDEXED)
         assertThat(saved.attemptCount).isEqualTo(2)
         assertThat(saved.perceptualHash).isEqualTo("0123456789abcdef")
         assertThat(saved.blurScore).isEqualTo(41.5f)
@@ -87,6 +87,73 @@ class ClassificationRefreshDaoTest {
         assertThat(saved.uri).endsWith("/$id")
         assertThat(saved.displayName).isEqualTo("Screenshot_$id.png")
         assertThat(saved.isDeleted).isFalse()
+    }
+
+    @Test
+    fun `all non-indexed states are excluded from refresh and visual normalization`() = runTest {
+        val rows = mutableMapOf<IndexState, Long>()
+        val visualRows = mutableMapOf<IndexState, Long>()
+        val snapshots = mutableMapOf<Long, ScreenshotEntity>()
+        IndexState.entries
+            .filterNot { it == IndexState.INDEXED }
+            .forEach { state ->
+                val id = insert(
+                    state = state,
+                    category = ScreenshotCategory.NOT_SORTED,
+                    source = CategorySource.UNSORTED,
+                    classifierVersion = 1,
+                    folderId = state.ordinal.toLong() + 100,
+                )
+                dao.putText(ScreenshotTextEntity(id, "Payment successful ₹${state.ordinal + 10}"))
+                rows[state] = id
+                snapshots[id] = row(id)
+
+                val visualId = insert(
+                    state = state,
+                    category = ScreenshotCategory.PETS_ANIMALS,
+                    source = CategorySource.AUTOMATIC_TEXT,
+                    classifierVersion = 0,
+                    folderId = state.ordinal.toLong() + 200,
+                )
+                visualRows[state] = visualId
+                snapshots[visualId] = row(visualId)
+            }
+
+        assertThat(dao.nextClassificationRefreshCandidates(2, 20)).isEmpty()
+        assertThat(dao.classificationRefreshCandidateCount(2)).isEqualTo(0)
+        assertThat(dao.normalizeLegacyVisualClassifications(2)).isEqualTo(0)
+
+        rows.forEach { (state, id) ->
+            assertThat(attemptClassificationUpdate(id)).isEqualTo(0)
+            assertThat(row(id)).isEqualTo(snapshots.getValue(id))
+            assertThat(row(id).indexState).isEqualTo(state)
+        }
+        visualRows.forEach { (state, id) ->
+            assertThat(row(id)).isEqualTo(snapshots.getValue(id))
+            assertThat(row(id).indexState).isEqualTo(state)
+        }
+    }
+
+    @Test
+    fun `update rechecks indexed state after candidate selection`() = runTest {
+        val id = insert(
+            state = IndexState.INDEXED,
+            category = ScreenshotCategory.NOT_SORTED,
+            source = CategorySource.UNSORTED,
+            classifierVersion = 1,
+            folderId = null,
+        )
+        dao.putText(ScreenshotTextEntity(id, "Payment successful ₹500 paid via UPI"))
+
+        assertThat(dao.nextClassificationRefreshCandidates(2, 10).map { it.id })
+            .containsExactly(id)
+        assertThat(dao.requeueAllIndexed()).isEqualTo(1)
+        assertThat(attemptClassificationUpdate(id)).isEqualTo(0)
+
+        val saved = row(id)
+        assertThat(saved.indexState).isEqualTo(IndexState.PENDING)
+        assertThat(saved.category).isEqualTo(ScreenshotCategory.NOT_SORTED)
+        assertThat(saved.classifierVersion).isEqualTo(1)
     }
 
     @Test
@@ -170,15 +237,29 @@ class ClassificationRefreshDaoTest {
         assertThat(saved.category).isEqualTo(ScreenshotCategory.PETS_ANIMALS)
         assertThat(saved.categorySource).isEqualTo(CategorySource.AUTOMATIC_VISUAL)
         assertThat(saved.classifierVersion).isEqualTo(2)
-        assertThat(saved.indexState).isEqualTo(IndexState.FAILED)
+        assertThat(saved.indexState).isEqualTo(IndexState.INDEXED)
         assertThat(saved.perceptualHash).isEqualTo("0123456789abcdef")
         assertThat(saved.blurScore).isEqualTo(41.5f)
         assertThat(saved.folderId).isEqualTo(31)
         assertThat(dao.textFor(id)).isEmpty()
     }
 
+    private suspend fun attemptClassificationUpdate(id: Long): Int =
+        dao.updateClassificationOnly(
+            id = id,
+            category = ScreenshotCategory.PAYMENTS,
+            confidence = 0.7f,
+            categorySource = CategorySource.AUTOMATIC_TEXT,
+            categoryScore = 9f,
+            categoryMargin = 7f,
+            matchedRuleId = null,
+            classifierVersion = 2,
+            primaryValue = "500",
+            primaryAction = ScreenshotAction.COPY_TEXT,
+        )
+
     private suspend fun insert(
-        state: IndexState = IndexState.FAILED,
+        state: IndexState = IndexState.INDEXED,
         category: ScreenshotCategory,
         source: CategorySource,
         classifierVersion: Int,

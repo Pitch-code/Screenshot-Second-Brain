@@ -23,11 +23,12 @@ object EntityExtractor {
 
     // An OTP is only an OTP when a nearby label says so. The small Devanagari
     // set covers explicit Hindi/Marathi labels; it does not attempt transliteration
-    // or language inference. Bare 6-digit numbers remain ordinary numbers.
+    // or language inference. Unicode letters, numbers, and combining marks are all
+    // token characters, so labels cannot match inside Latin or Indic words.
     private const val OTP_LABEL =
-        """(?:[O0]TP|one[\s-]?time\s?(?:password|pin|code)|verification\s?code|""" +
-            """security\s?code|auth(?:entication)?\s?code|passcode|""" +
-            """ओटीपी|सत्यापन\s*कोड|पडताळणी\s*कोड)"""
+        """(?<![\p{L}\p{M}\p{N}])(?:[O0]TP|one[\s-]?time\s?(?:password|pin|code)|""" +
+            """verification\s?code|security\s?code|auth(?:entication)?\s?code|passcode|""" +
+            """ओटीपी|सत्यापन\s*कोड|पडताळणी\s*कोड)(?![\p{L}\p{M}\p{N}])"""
 
     private val OTP_KEYWORD_FIRST = Regex(
         """$OTP_LABEL\D{0,24}?([0-9]{4,8})\b""",

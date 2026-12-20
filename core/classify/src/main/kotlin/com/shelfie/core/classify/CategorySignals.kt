@@ -40,11 +40,11 @@ private fun phrases(vararg terms: String, weight: Double): List<Signal> =
         val escaped = term.trim()
             .split(Regex("""\s+"""))
             .joinToString("""\s+""") { Regex.escape(it) }
-        // Letter/number lookarounds work for Latin and Devanagari. Java's \b is
-        // inconsistent around combining marks used by Indic scripts.
+        // Letters, numbers, and combining marks are token characters. Java's \b
+        // is inconsistent around the combining marks used by Indic scripts.
         Signal(
             Regex(
-                """(?<![\p{L}\p{N}])$escaped(?![\p{L}\p{N}])""",
+                """(?<![\p{L}\p{M}\p{N}])$escaped(?![\p{L}\p{M}\p{N}])""",
                 RegexOption.IGNORE_CASE,
             ),
             weight,

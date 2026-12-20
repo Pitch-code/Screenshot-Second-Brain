@@ -53,8 +53,17 @@ class EntityExtractorTest {
     fun `extracts otp after explicit Hindi and Marathi labels`() {
         assertThat(EntityExtractor.extract("आपका ओटीपी 483920 है").otpCodes)
             .containsExactly("483920")
+        assertThat(EntityExtractor.extract("आपका सत्यापन कोड 381204 है").otpCodes)
+            .containsExactly("381204")
         assertThat(EntityExtractor.extract("पडताळणी कोड 729144").otpCodes)
             .containsExactly("729144")
+    }
+
+    @Test
+    fun `otp label does not match inside longer Unicode tokens`() {
+        assertThat(EntityExtractor.extract("Hotpot 112233").otpCodes).isEmpty()
+        assertThat(EntityExtractor.extract("Hotplate model 445566").otpCodes).isEmpty()
+        assertThat(EntityExtractor.extract("myOTPportal 778899").otpCodes).isEmpty()
     }
 
     @Test

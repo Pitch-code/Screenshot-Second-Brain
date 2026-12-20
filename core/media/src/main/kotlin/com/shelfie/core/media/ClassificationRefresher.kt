@@ -13,8 +13,9 @@ import javax.inject.Singleton
  * changing the text pipeline.
  *
  * Each bounded page holds [RuleMutationCoordinator]'s lock while it loads the
- * latest rules, classifies, and commits. DAO ownership predicates are the final
- * boundary for a manual move that races this work. Partial pages are safe: every
+ * latest rules, classifies, and commits. DAO predicates admit only live INDEXED
+ * rows and repeat that state at write time, so an indexing claim, deletion, manual
+ * move, or visual repair that races this work wins. Partial pages are safe: every
  * successful row advances its classifier version and the next pass resumes with
  * the remaining rows.
  */

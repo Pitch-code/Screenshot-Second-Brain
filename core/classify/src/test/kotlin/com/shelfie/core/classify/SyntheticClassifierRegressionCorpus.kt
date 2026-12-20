@@ -3,17 +3,20 @@ package com.shelfie.core.classify
 import com.shelfie.core.model.ScreenshotCategory
 
 /**
- * Locked, deterministic text-classification corpus.
+ * Locked synthetic OCR-text regression corpus.
  *
- * These are screenshot-shaped samples, not a mirror of the signal tables. They
- * include redundant UI text, identifiers, collisions, OCR damage, and intentional
- * abstentions. Add cases when a production failure is found; do not silently
- * rewrite old cases to match a classifier change.
+ * Every string is authored test data. No entry is a captured screenshot, image, or
+ * measured OCR result, so metrics from this corpus only detect classifier regressions;
+ * they do not establish production accuracy. The consented real-image validation gate
+ * remains separate and pending (see `docs/10-classifier-validation.md`).
  *
- * Visual-only categories are excluded because this corpus contains stored OCR text,
- * not pixels or image-label output.
+ * Cases intentionally cover noisy UI-shaped text, identifiers, collisions, OCR-like
+ * damage, multilingual negatives, unrelated prose, and abstentions. Add cases when a
+ * production failure is found; do not silently rewrite old cases to fit a classifier
+ * change. Visual-only categories are excluded because strings cannot exercise pixels
+ * or image-label output.
  */
-internal object ClassifierEvaluationCorpus {
+internal object SyntheticClassifierRegressionCorpus {
 
     private val PAYMENTS = ScreenshotCategory.PAYMENTS
     private val OTP_CODES = ScreenshotCategory.OTP_CODES
@@ -33,7 +36,7 @@ internal object ClassifierEvaluationCorpus {
     private val LINKS_ARTICLES = ScreenshotCategory.LINKS_ARTICLES
     private val NOT_SORTED = ScreenshotCategory.NOT_SORTED
 
-    val cases: List<ClassifierEvaluationCase> = listOf(
+    val cases: List<SyntheticRegressionCase> = listOf(
         // Completed payments and banking confirmations.
         case("pay-en-01", PAYMENTS, "Payment Successful\n₹1,240.50\nPaid to RAMESH KUMAR\nUPI Ref No: 412345678901"),
         case("pay-en-02", PAYMENTS, "₹12,500 debited from A/c XX3041 on 02 Sep 2026"),
@@ -212,6 +215,112 @@ internal object ClassifierEvaluationCorpus {
         negative("amb-06", "Reddit recipe", CorpusKind.AMBIGUITY),
         negative("amb-07", "Hotel booking train departure", CorpusKind.AMBIGUITY),
         negative("amb-08", "Goodreads semester https://example.com/list", CorpusKind.AMBIGUITY),
+
+        // Unicode token traps. Each contains an OTP-label substring but no OTP label token.
+        negative("otp-trap-en-01", "Hotpot 112233", CorpusKind.HARD_NEGATIVE),
+        negative("otp-trap-en-02", "Hotplate model 445566", CorpusKind.HARD_NEGATIVE),
+        negative("otp-trap-en-03", "Footprint batch 778899 was archived", CorpusKind.HARD_NEGATIVE),
+        negative("otp-trap-en-04", "Passcodebook page 223344", CorpusKind.HARD_NEGATIVE),
+        negative("otp-trap-en-05", "One-time passwordless login draft 334455", CorpusKind.HARD_NEGATIVE),
+        negative("otp-trap-en-06", "Verification codec build 556677", CorpusKind.HARD_NEGATIVE),
+        negative("otp-trap-en-07", "Security codex volume 667788", CorpusKind.HARD_NEGATIVE),
+        negative("otp-trap-en-08", "Authentication coder sample 778811", CorpusKind.HARD_NEGATIVE),
+        negative("otp-trap-en-09", "myOTPportal invoice 889922", CorpusKind.HARD_NEGATIVE),
+        negative("otp-trap-en-10", "SpotPrice reference 990033", CorpusKind.HARD_NEGATIVE),
+        negative("otp-trap-en-11", "RobotParts catalogue item 220044", CorpusKind.HARD_NEGATIVE),
+        negative("otp-trap-en-12", "DepotPlatform bay number 330055", CorpusKind.HARD_NEGATIVE),
+
+        // OCR-like damage spans categories instead of repeating one signal spelling.
+        case("ocr-en-01", OTP_CODES, "Your veriflcation c0de is 731904", expected = NOT_SORTED, kind = CorpusKind.OCR_CORRUPTION),
+        case("ocr-en-02", PAYMENTS, "Transactlon cornpletecl Rs. 760 to Nisha", expected = NOT_SORTED, kind = CorpusKind.OCR_CORRUPTION),
+        case("ocr-en-03", TICKETS, "B0oklng confirrned, c0ach S3, departs 18:2O", expected = NOT_SORTED, kind = CorpusKind.OCR_CORRUPTION),
+        case("ocr-en-04", WIFI_PASSWORDS, "Wlfl netw0rk narne Guest, passw0rcl River77", expected = NOT_SORTED, kind = CorpusKind.OCR_CORRUPTION),
+        case("ocr-en-05", PRODUCTS, "Acld t0 carl, tree dellvery, Rs. 899", expected = NOT_SORTED, kind = CorpusKind.OCR_CORRUPTION),
+        case("ocr-en-06", CONTACTS, "Save contacl, rnobile 9876543210", expected = NOT_SORTED, kind = CorpusKind.OCR_CORRUPTION),
+
+        // Unrelated natural text must remain available to search without auto-filing.
+        negative("plain-en-03", "The balcony basil needs water after sunset.", CorpusKind.ABSTENTION),
+        negative("plain-en-04", "Maya left the blue umbrella beside the front door.", CorpusKind.ABSTENTION),
+        negative("plain-en-05", "Clouds cleared before the evening cricket practice.", CorpusKind.ABSTENTION),
+        negative("plain-en-06", "Please bring two clean jars for the community seed swap.", CorpusKind.ABSTENTION),
+        negative("plain-en-07", "The tailor will finish the green curtains on Thursday.", CorpusKind.ABSTENTION),
+        negative("plain-en-08", "A quiet lane runs behind the old post office.", CorpusKind.ABSTENTION),
+        negative("plain-en-09", "Grandmother asked us to arrive before the monsoon rain.", CorpusKind.ABSTENTION),
+        negative("plain-en-10", "The library hall closes early during the local festival.", CorpusKind.ABSTENTION),
+        negative("plain-en-11", "Keep the spare keys in the ceramic bowl near the window.", CorpusKind.ABSTENTION),
+        negative("plain-en-12", "Morning sunlight reached the courtyard just after seven.", CorpusKind.ABSTENTION),
+
+        // Hindi hard negatives include token traps, entities, and misleading context.
+        negative("hard-hi-01", "असत्यापन कोड 123456 नमूने में लिखा है", CorpusKind.HARD_NEGATIVE, CorpusLanguage.HINDI),
+        negative("hard-hi-02", "सत्यापन कोडित दस्तावेज 234567", CorpusKind.HARD_NEGATIVE, CorpusLanguage.HINDI),
+        negative("hard-hi-03", "ओटीपीकरण के उदाहरण में 345678 लिखा है", CorpusKind.HARD_NEGATIVE, CorpusLanguage.HINDI),
+        negative("hard-hi-04", "हॉटपॉट मॉडल 456789 रसोई के लिए है", CorpusKind.HARD_NEGATIVE, CorpusLanguage.HINDI),
+        negative("hard-hi-05", "भुगतान अगले सोमवार करना है, ₹850 बाकी है", CorpusKind.HARD_NEGATIVE, CorpusLanguage.HINDI),
+        negative("hard-hi-06", "यूपीआई पोस्टर के नीचे चाय ₹20 लिखी है", CorpusKind.HARD_NEGATIVE, CorpusLanguage.HINDI),
+        negative("hard-hi-07", "फोन नंबर 9876543210 पुरानी डायरी में मिला", CorpusKind.HARD_NEGATIVE, CorpusLanguage.HINDI),
+        negative("hard-hi-08", "रेल यात्रा पर निबंध है, टिकट अभी नहीं खरीदा", CorpusKind.HARD_NEGATIVE, CorpusLanguage.HINDI),
+        negative("hard-hi-09", "वाई-फाई की कहानी में गुप्त शब्द नहीं दिया", CorpusKind.HARD_NEGATIVE, CorpusLanguage.HINDI),
+        negative("hard-hi-10", "मरम्मत का अनुमान ₹499 है, भुगतान नहीं हुआ", CorpusKind.HARD_NEGATIVE, CorpusLanguage.HINDI),
+        case("ocr-hi-01", OTP_CODES, "आपका ओटिपि 630194 है", expected = NOT_SORTED, kind = CorpusKind.OCR_CORRUPTION, language = CorpusLanguage.HINDI),
+        case("ocr-hi-02", PAYMENTS, "भुगताम सफत ₹650", expected = NOT_SORTED, kind = CorpusKind.OCR_CORRUPTION, language = CorpusLanguage.HINDI),
+        case("ocr-hi-03", PRODUCTS, "अभि खरिदें, कारट में जोडे ₹799", expected = NOT_SORTED, kind = CorpusKind.OCR_CORRUPTION, language = CorpusLanguage.HINDI),
+        case("ocr-hi-04", TICKETS, "ट्रेन टिकठ, सीठ 24", expected = NOT_SORTED, kind = CorpusKind.OCR_CORRUPTION, language = CorpusLanguage.HINDI),
+        negative("amb-hi-01", "बस टिकट\nकार्ट में जोड़ें", CorpusKind.AMBIGUITY, CorpusLanguage.HINDI),
+        negative("amb-hi-02", "फ्लाइट टिकट\nअभी खरीदें", CorpusKind.AMBIGUITY, CorpusLanguage.HINDI),
+        negative("amb-hi-03", "ट्रेन टिकट\nअभी खरीदें", CorpusKind.AMBIGUITY, CorpusLanguage.HINDI),
+        negative("plain-hi-01", "बारिश के बाद आँगन में मिट्टी की खुशबू आई।", CorpusKind.ABSTENTION, CorpusLanguage.HINDI),
+        negative("plain-hi-02", "नीली चादर धूप में सूख रही है।", CorpusKind.ABSTENTION, CorpusLanguage.HINDI),
+        negative("plain-hi-03", "कल पड़ोसी के साथ पौधे बदलने हैं।", CorpusKind.ABSTENTION, CorpusLanguage.HINDI),
+        negative("plain-hi-04", "पुरानी घड़ी बैठक की अलमारी में रखी है।", CorpusKind.ABSTENTION, CorpusLanguage.HINDI),
+        negative("plain-hi-05", "शाम को छत पर ठंडी हवा चल रही थी।", CorpusKind.ABSTENTION, CorpusLanguage.HINDI),
+
+        // Marathi negatives exercise the same boundaries with different morphology.
+        negative("hard-mr-01", "अपडताळणी कोड 123456 उदाहरणात आहे", CorpusKind.HARD_NEGATIVE, CorpusLanguage.MARATHI),
+        negative("hard-mr-02", "पडताळणी कोडित नोंद 234567", CorpusKind.HARD_NEGATIVE, CorpusLanguage.MARATHI),
+        negative("hard-mr-03", "ओटीपीकरण या शब्दाजवळ 345678 आहे", CorpusKind.HARD_NEGATIVE, CorpusLanguage.MARATHI),
+        negative("hard-mr-04", "हॉटपॉट मॉडेल 456789 स्वयंपाकघरासाठी", CorpusKind.HARD_NEGATIVE, CorpusLanguage.MARATHI),
+        negative("hard-mr-05", "पेमेंट उद्या करायचे आहे, ₹850 बाकी", CorpusKind.HARD_NEGATIVE, CorpusLanguage.MARATHI),
+        negative("hard-mr-06", "UPI फलकावर चहा ₹20 असे लिहिले आहे", CorpusKind.HARD_NEGATIVE, CorpusLanguage.MARATHI),
+        negative("hard-mr-07", "फोन नंबर 9876543210 जुन्या वहीत सापडला", CorpusKind.HARD_NEGATIVE, CorpusLanguage.MARATHI),
+        negative("hard-mr-08", "रेल्वे तिकीटाचे संग्रहालयातील प्रदर्शन", CorpusKind.HARD_NEGATIVE, CorpusLanguage.MARATHI),
+        negative("hard-mr-09", "चित्रपटाचे तिकीटांचे जुने संग्रहालय", CorpusKind.HARD_NEGATIVE, CorpusLanguage.MARATHI),
+        negative("hard-mr-10", "दुरुस्तीचा अंदाज ₹499, भरणा झालेला नाही", CorpusKind.HARD_NEGATIVE, CorpusLanguage.MARATHI),
+        case("ocr-mr-01", OTP_CODES, "तुमचा ओटिपि 741205 आहे", expected = NOT_SORTED, kind = CorpusKind.OCR_CORRUPTION, language = CorpusLanguage.MARATHI),
+        case("ocr-mr-02", PAYMENTS, "पेमेट यशसवी ₹720", expected = NOT_SORTED, kind = CorpusKind.OCR_CORRUPTION, language = CorpusLanguage.MARATHI),
+        case("ocr-mr-03", PRODUCTS, "खरेदि करा, कारटमधे जोडा ₹699", expected = NOT_SORTED, kind = CorpusKind.OCR_CORRUPTION, language = CorpusLanguage.MARATHI),
+        case("ocr-mr-04", TICKETS, "रेलवे तिकिट, आसन 18", expected = NOT_SORTED, kind = CorpusKind.OCR_CORRUPTION, language = CorpusLanguage.MARATHI),
+        negative("amb-mr-01", "चित्रपटाचे तिकीट\nकार्टमध्ये जोडा", CorpusKind.AMBIGUITY, CorpusLanguage.MARATHI),
+        negative("amb-mr-02", "Goodreads exam बद्दल चर्चा", CorpusKind.AMBIGUITY, CorpusLanguage.MARATHI),
+        negative("amb-mr-03", "रेल्वे तिकीट\nखरेदी करा", CorpusKind.AMBIGUITY, CorpusLanguage.MARATHI),
+        negative("plain-mr-01", "पावसानंतर अंगणात मातीचा सुगंध आला.", CorpusKind.ABSTENTION, CorpusLanguage.MARATHI),
+        negative("plain-mr-02", "निळी चादर उन्हात वाळत आहे.", CorpusKind.ABSTENTION, CorpusLanguage.MARATHI),
+        negative("plain-mr-03", "उद्या शेजाऱ्यांसोबत रोपांची अदलाबदल आहे.", CorpusKind.ABSTENTION, CorpusLanguage.MARATHI),
+        negative("plain-mr-04", "जुने घड्याळ बैठकीच्या कपाटात ठेवले आहे.", CorpusKind.ABSTENTION, CorpusLanguage.MARATHI),
+        negative("plain-mr-05", "संध्याकाळी गच्चीवर थंड वारा वाहत होता.", CorpusKind.ABSTENTION, CorpusLanguage.MARATHI),
+
+        // Hinglish negatives cover Latin OCR, code-switching, and common collisions.
+        negative("hard-hg-01", "Hotpot 112233 kal kitchen mein aayega", CorpusKind.HARD_NEGATIVE, CorpusLanguage.HINGLISH),
+        negative("hard-hg-02", "Hotplate model 445566 ka manual mila", CorpusKind.HARD_NEGATIVE, CorpusLanguage.HINGLISH),
+        negative("hard-hg-03", "myOTPportal number 778899 note karna", CorpusKind.HARD_NEGATIVE, CorpusLanguage.HINGLISH),
+        negative("hard-hg-04", "one-time passwordless demo 334455 dekhna", CorpusKind.HARD_NEGATIVE, CorpusLanguage.HINGLISH),
+        negative("hard-hg-05", "payment due kal hai ₹850 abhi paid nahi", CorpusKind.HARD_NEGATIVE, CorpusLanguage.HINGLISH),
+        negative("hard-hg-06", "UPI poster ke neeche chai ₹20 likha hai", CorpusKind.HARD_NEGATIVE, CorpusLanguage.HINGLISH),
+        negative("hard-hg-07", "reset WiFi password ka article padhna hai", CorpusKind.HARD_NEGATIVE, CorpusLanguage.HINGLISH),
+        negative("hard-hg-08", "train ticketing tutorial ka draft", CorpusKind.HARD_NEGATIVE, CorpusLanguage.HINGLISH),
+        negative("hard-hg-09", "account password wali note purani hai", CorpusKind.HARD_NEGATIVE, CorpusLanguage.HINGLISH),
+        negative("hard-hg-10", "phone number 9876543210 diary mein tha", CorpusKind.HARD_NEGATIVE, CorpusLanguage.HINGLISH),
+        case("ocr-hg-01", OTP_CODES, "aapka 0T P c0de 551902 hai", expected = NOT_SORTED, kind = CorpusKind.OCR_CORRUPTION, language = CorpusLanguage.HINGLISH),
+        case("ocr-hg-02", PAYMENTS, "payrnent successtul ₹845 Rina ko", expected = NOT_SORTED, kind = CorpusKind.OCR_CORRUPTION, language = CorpusLanguage.HINGLISH),
+        case("ocr-hg-03", TICKETS, "trai n ticket confirrn seat I8", expected = NOT_SORTED, kind = CorpusKind.OCR_CORRUPTION, language = CorpusLanguage.HINGLISH),
+        case("ocr-hg-04", PRODUCTS, "cart rnein acld ₹599 abhi khariclo", expected = NOT_SORTED, kind = CorpusKind.OCR_CORRUPTION, language = CorpusLanguage.HINGLISH),
+        negative("amb-hg-01", "Kindle syllabus ka screenshot", CorpusKind.AMBIGUITY, CorpusLanguage.HINGLISH),
+        negative("amb-hg-02", "Goodreads exam ka plan", CorpusKind.AMBIGUITY, CorpusLanguage.HINGLISH),
+        negative("amb-hg-03", "Reddit recipe pe comments", CorpusKind.AMBIGUITY, CorpusLanguage.HINGLISH),
+        negative("plain-hg-01", "kal balcony ke plants ko paani dena", CorpusKind.ABSTENTION, CorpusLanguage.HINGLISH),
+        negative("plain-hg-02", "blue umbrella front door ke paas hai", CorpusKind.ABSTENTION, CorpusLanguage.HINGLISH),
+        negative("plain-hg-03", "shaam ko gali mein thandi hawa thi", CorpusKind.ABSTENTION, CorpusLanguage.HINGLISH),
+        negative("plain-hg-04", "dadi ne aam ka dabba shelf par rakha", CorpusKind.ABSTENTION, CorpusLanguage.HINGLISH),
+        negative("plain-hg-05", "Sunday ko cousins courtyard mein milenge", CorpusKind.ABSTENTION, CorpusLanguage.HINGLISH),
     )
 
     private fun case(
@@ -221,7 +330,7 @@ internal object ClassifierEvaluationCorpus {
         expected: ScreenshotCategory = truth,
         kind: CorpusKind = CorpusKind.POSITIVE,
         language: CorpusLanguage = CorpusLanguage.ENGLISH,
-    ) = ClassifierEvaluationCase(
+    ) = SyntheticRegressionCase(
         id = id,
         text = text,
         truthCategory = truth,
@@ -234,16 +343,18 @@ internal object ClassifierEvaluationCorpus {
         id: String,
         text: String,
         kind: CorpusKind = CorpusKind.NOT_SORTED,
+        language: CorpusLanguage = CorpusLanguage.ENGLISH,
     ) = case(
         id = id,
         truth = NOT_SORTED,
         text = text,
         expected = NOT_SORTED,
         kind = kind,
+        language = language,
     )
 }
 
-internal data class ClassifierEvaluationCase(
+internal data class SyntheticRegressionCase(
     val id: String,
     val text: String,
     /** Semantic label used for precision and coverage, even when abstention is expected. */

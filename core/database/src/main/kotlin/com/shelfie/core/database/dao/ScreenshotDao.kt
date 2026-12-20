@@ -381,7 +381,8 @@ interface ScreenshotDao {
      *
      * Early visual fallback rows used the SQL default AUTOMATIC_TEXT and version 0.
      * Marking known visual categories here prevents empty stored text from turning
-     * them into NOT_SORTED. MANUAL and USER_RULE ownership are intentionally excluded.
+     * them into NOT_SORTED. Only live INDEXED rows are repaired; MANUAL and
+     * USER_RULE ownership are intentionally excluded.
      */
     @Query(
         """
@@ -392,6 +393,7 @@ interface ScreenshotDao {
             category_score = 0,
             category_margin = 0
         WHERE is_deleted = 0
+          AND index_state = 'INDEXED'
           AND classifier_version < :classifierVersion
           AND category IN (
             'PHOTOS', 'PETS_ANIMALS', 'VEHICLES', 'FOOD_PHOTOS',
@@ -406,8 +408,9 @@ interface ScreenshotDao {
 
     /**
      * A bounded page of stored OCR text whose automatic classification is stale.
-     * INNER JOIN is deliberate: rows without stored text cannot be refreshed without
-     * OCR and do not belong in this classification-only path.
+     * Only live INDEXED rows are eligible. INNER JOIN is deliberate: rows without
+     * stored text cannot be refreshed without OCR and do not belong in this
+     * classification-only path.
      */
     @Query(
         """
@@ -415,6 +418,7 @@ interface ScreenshotDao {
         FROM screenshots AS s
         JOIN screenshot_text_fts AS f ON s.id = f.rowid
         WHERE s.is_deleted = 0
+          AND s.index_state = 'INDEXED'
           AND s.classifier_version < :classifierVersion
           AND s.category_source NOT IN ('MANUAL', 'AUTOMATIC_VISUAL')
         ORDER BY s.id ASC
@@ -432,6 +436,7 @@ interface ScreenshotDao {
         FROM screenshots AS s
         JOIN screenshot_text_fts AS f ON s.id = f.rowid
         WHERE s.is_deleted = 0
+          AND s.index_state = 'INDEXED'
           AND s.classifier_version < :classifierVersion
           AND s.category_source NOT IN ('MANUAL', 'AUTOMATIC_VISUAL')
         """,
@@ -439,9 +444,10 @@ interface ScreenshotDao {
     suspend fun classificationRefreshCandidateCount(classifierVersion: Int): Int
 
     /**
-     * Replaces only classifier-owned columns. The ownership and version predicates
-     * repeat the selection boundary so a concurrent manual move, visual repair, or
-     * newer refresh wins without touching OCR, state, quality, folder, or file data.
+     * Replaces only classifier-owned columns. The live-state, ownership, and version
+     * predicates repeat the selection boundary so an indexing claim, concurrent
+     * manual move, visual repair, deletion, or newer refresh wins without touching
+     * OCR, state, quality, folder, or file data.
      */
     @Query(
         """
@@ -457,6 +463,7 @@ interface ScreenshotDao {
             primary_action = :primaryAction
         WHERE id = :id
           AND is_deleted = 0
+          AND index_state = 'INDEXED'
           AND classifier_version < :classifierVersion
           AND category_source NOT IN ('MANUAL', 'AUTOMATIC_VISUAL')
         """,
