@@ -130,6 +130,16 @@ jobs:
       - name: Unit tests
         run: ./gradlew test --no-daemon
 
+      # Temporary Phase 4D handoff: capture Room's compiler-generated v6 identity.
+      # This step is removed after the schema artifact is committed.
+      - name: Upload generated Room v6 schema
+        uses: actions/upload-artifact@v4
+        with:
+          name: room-schema-v6
+          path: core/database/schemas/com.shelfie.core.database.ShelfieDatabase/6.json
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Lint
         # HardcodedText and the accessibility checks are errors, so this gate is
         # what keeps the localisation work from regressing.
