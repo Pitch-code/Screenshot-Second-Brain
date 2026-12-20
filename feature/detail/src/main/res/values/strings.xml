@@ -10,6 +10,37 @@
     <string name="detail_meta_name">File name</string>
     <string name="detail_meta_path">Location</string>
     <string name="detail_no_text">No text was recognised in this screenshot.</string>
+
+    <string name="detail_note_heading">Local note</string>
+    <string name="detail_note_explanation">Stored only on this device. Shelfie does not use the network.</string>
+    <string name="detail_note_label">Note</string>
+    <string name="detail_note_character_count">%1$d of %2$d characters</string>
+    <string name="detail_note_save">Save</string>
+    <string name="detail_note_saving">Saving…</string>
+    <string name="detail_note_clear">Clear</string>
+    <string name="detail_note_saved">Note saved on this device.</string>
+    <string name="detail_note_cleared">Note cleared.</string>
+    <string name="detail_note_save_failed">The note could not be saved. Try again.</string>
+
+    <string name="detail_keep_heading">Keep from age-based cleanup</string>
+    <string name="detail_keep_explanation">Excludes this screenshot only from Older, not recently opened. It can still appear under Duplicates or Blurry, and manual selection is unchanged.</string>
+    <string name="detail_keep_saved">Kept from age-based cleanup.</string>
+    <string name="detail_keep_removed">Age-based cleanup can suggest this screenshot again.</string>
+    <string name="detail_keep_save_failed">The Keep setting could not be changed. Try again.</string>
+
+    <string name="detail_reminder_heading">Reminder</string>
+    <string name="detail_reminder_explanation">Uses ordinary offline background work. The notification is generic and never shows the screenshot, recognised text, note, category, or detected values.</string>
+    <string name="detail_reminder_current">Set for %1$s</string>
+    <string name="detail_reminder_tomorrow">Tomorrow</string>
+    <string name="detail_reminder_one_week">One week</string>
+    <string name="detail_reminder_one_month">One month</string>
+    <string name="detail_reminder_remove">Remove reminder</string>
+    <string name="detail_reminder_set">Reminder set. Android may deliver ordinary background work after the selected time.</string>
+    <string name="detail_reminder_set_failed">No reminder was set. Try again.</string>
+    <string name="detail_reminder_removed">Reminder removed.</string>
+    <string name="detail_reminder_remove_failed">The reminder could not be removed. Try again.</string>
+    <string name="detail_reminder_permission_denied">Notifications are not allowed, so no reminder was set.</string>
+
     <string name="detail_delete">Delete</string>
     <string name="detail_pick_category">Move to…</string>
     <string name="detail_rule_section">Sorting rule</string>

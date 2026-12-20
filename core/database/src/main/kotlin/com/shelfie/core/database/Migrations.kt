@@ -42,3 +42,25 @@ val MIGRATION_4_5: Migration = object : Migration(4, 5) {
         )
     }
 }
+
+/**
+ * Adds local notes, usage tracking, age-cleanup retention, and one-time reminders.
+ *
+ * Every change is additive. Existing rows keep all prior data and receive conservative
+ * usage defaults: no note, no recorded open, not kept, and no reminder. A null
+ * last_opened_at means only "not opened since tracking was introduced", never a
+ * lifetime usage claim.
+ */
+val MIGRATION_5_6: Migration = object : Migration(5, 6) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE screenshots ADD COLUMN user_note TEXT")
+        db.execSQL("ALTER TABLE screenshots ADD COLUMN last_opened_at INTEGER")
+        db.execSQL(
+            "ALTER TABLE screenshots ADD COLUMN open_count INTEGER NOT NULL DEFAULT 0",
+        )
+        db.execSQL(
+            "ALTER TABLE screenshots ADD COLUMN is_kept INTEGER NOT NULL DEFAULT 0",
+        )
+        db.execSQL("ALTER TABLE screenshots ADD COLUMN reminder_at INTEGER")
+    }
+}

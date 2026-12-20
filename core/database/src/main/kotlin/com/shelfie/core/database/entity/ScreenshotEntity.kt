@@ -144,6 +144,26 @@ data class ScreenshotEntity(
      */
     @ColumnInfo(name = "folder_id")
     val folderId: Long? = null,
+
+    /** User-authored local note. Never leaves the device. Schema v6. */
+    @ColumnInfo(name = "user_note")
+    val userNote: String? = null,
+
+    /** Most recent Detail open recorded after schema v6, in epoch seconds. */
+    @ColumnInfo(name = "last_opened_at")
+    val lastOpenedAt: Long? = null,
+
+    /** Detail opens recorded after schema v6. This is not a lifetime count. */
+    @ColumnInfo(name = "open_count", defaultValue = "0")
+    val openCount: Long = 0,
+
+    /** Excludes this row only from age-based cleanup suggestions. */
+    @ColumnInfo(name = "is_kept", defaultValue = "0")
+    val isKept: Boolean = false,
+
+    /** One-time local reminder time in epoch seconds. */
+    @ColumnInfo(name = "reminder_at")
+    val reminderAt: Long? = null,
 )
 
 fun ScreenshotEntity.toDomain(): Screenshot = Screenshot(
@@ -169,4 +189,9 @@ fun ScreenshotEntity.toDomain(): Screenshot = Screenshot(
     source = source,
     localThumbnailPath = localThumbnailPath,
     folderId = folderId,
+    userNote = userNote,
+    lastOpenedAt = lastOpenedAt,
+    openCount = openCount,
+    isKept = isKept,
+    reminderAt = reminderAt,
 )

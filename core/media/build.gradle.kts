@@ -5,6 +5,10 @@ plugins {
 
 android {
     namespace = "com.shelfie.core.media"
+    testOptions {
+        // Reminder privacy tests inspect the real localized notification resources.
+        unitTests.isIncludeAndroidResources = true
+    }
 }
 
 dependencies {

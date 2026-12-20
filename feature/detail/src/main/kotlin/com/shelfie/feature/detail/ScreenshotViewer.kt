@@ -318,6 +318,7 @@ fun ScreenshotViewer(
         DetailSheet(
             screenshotId = screenshotId,
             onDismiss = { showDetails = false },
+            viewModel = viewModel,
             // The screenshot has just left the index, so staying on a full-screen view
             // of it would be showing something the rest of the app no longer lists.
             onDeleted = {

@@ -50,6 +50,21 @@ data class Screenshot(
 
     /** The user-created folder this was filed into, if any. */
     val folderId: Long? = null,
+
+    /** User-authored note stored only in Shelfie's local Room database. */
+    val userNote: String? = null,
+
+    /** Latest Detail open tracked by this app version, in epoch seconds. */
+    val lastOpenedAt: Long? = null,
+
+    /** Opens tracked since schema v6. It is deliberately not presented as lifetime usage. */
+    val openCount: Long = 0,
+
+    /** Excludes this screenshot from age-based cleanup, but no other cleanup group. */
+    val isKept: Boolean = false,
+
+    /** Scheduled one-time local reminder, in epoch seconds. */
+    val reminderAt: Long? = null,
 ) {
     /** True when the user has filed this deliberately, overriding the classifier. */
     val isFiled: Boolean get() = folderId != null

@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.shelfie.core.billing.ShelfieBilling
 import com.shelfie.core.datastore.ShelfiePreferences
+import com.shelfie.core.media.ReminderScheduler
 import com.shelfie.core.model.ThemeMode
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,6 +27,7 @@ import javax.inject.Inject
 class ShelfieAppViewModel @Inject constructor(
     private val preferences: ShelfiePreferences,
     private val billing: ShelfieBilling,
+    private val reminderScheduler: ReminderScheduler,
 ) : ViewModel() {
 
     /** Theme preference, applied before the first frame of real UI. */
@@ -77,6 +79,11 @@ class ShelfieAppViewModel @Inject constructor(
         // Refreshes the cached entitlement from Play when it is reachable. This
         // is the restore-purchases path; there is nothing for the user to tap.
         viewModelScope.launch { runCatching { billing.initialise() } }
+
+        // WorkManager's own database is not restored with Shelfie's Room data on
+        // every device. Repair recreates each persisted one-time request with only
+        // its remaining delay; past targets are enqueued with zero delay.
+        viewModelScope.launch { runCatching { reminderScheduler.reconcilePersistedReminders() } }
     }
 
     private val overrideComplete = MutableStateFlow(false)

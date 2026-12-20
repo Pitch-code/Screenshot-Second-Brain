@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="reminder_channel_name">Screenshot reminders</string>
+    <string name="reminder_channel_description">Private reminders you set for saved screenshots</string>
+    <string name="reminder_notification_title">Shelfie reminder</string>
+    <string name="reminder_notification_text">Open Shelfie to view your saved reminder.</string>
+</resources>
