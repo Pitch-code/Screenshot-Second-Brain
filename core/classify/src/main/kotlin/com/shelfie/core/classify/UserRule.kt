@@ -43,9 +43,11 @@ object UserRuleKeyword {
 
     private val whitespace = Regex("""[\s\p{Z}]+""")
 
-    private const val ISO_CURRENCY =
-        """(?:AED|AUD|BDT|BHD|BRL|CAD|CHF|CNY|DKK|EGP|EUR|GBP|HKD|IDR|ILS|INR|JPY|KES|KRW|KWD|LKR|MXN|MYR|NGN|NOK|NPR|NZD|OMR|PHP|PKR|PLN|QAR|RUB|SAR|SEK|SGD|THB|TRY|USD|VND|ZAR)"""
-    private const val CURRENCY = """(?:\p{Sc}|Rs\.?|$ISO_CURRENCY)"""
+    // Any three-letter code next to an amount is treated as currency/value-shaped.
+    // This intentionally errs conservative: accepting an uncommon ISO code as a
+    // standing text rule is more harmful than rejecting a rare three-letter word +
+    // number phrase. Unicode currency symbols and the common "Rs." form are covered.
+    private const val CURRENCY = """(?:\p{Sc}|Rs\.?|[A-Z]{3})"""
     private const val NUMBER =
         """[+-]?(?:\p{N}{1,3}(?:[,\s.]\p{N}{2,3})+|\p{N}+)(?:[.,]\p{N}{1,2})?"""
 
@@ -77,10 +79,17 @@ object UserRuleKeyword {
      * first expands full-fold cases such as ß to SS; lowercasing then produces a
      * stable comparison key. A final NFKC pass canonicalises any casing output.
      */
-    fun equivalenceKey(raw: String): String = Normalizer.normalize(
-        normalize(raw).uppercase(Locale.ROOT).lowercase(Locale.ROOT),
-        Normalizer.Form.NFKC,
-    )
+    fun equivalenceKey(raw: String): String {
+        val folded = normalize(raw)
+            .uppercase(Locale.ROOT)
+            // Java's case conversion expands lowercase ß to SS but may retain the
+            // uppercase code point ẞ. Collapse both forms explicitly so all three
+            // spellings share one durable identity.
+            .replace("ẞ", "SS")
+            .lowercase(Locale.ROOT)
+            .replace("ß", "ss")
+        return Normalizer.normalize(folded, Normalizer.Form.NFKC)
+    }
 
     fun areEquivalent(first: String, second: String): Boolean =
         equivalenceKey(first) == equivalenceKey(second)

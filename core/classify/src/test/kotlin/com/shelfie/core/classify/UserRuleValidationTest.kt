@@ -29,6 +29,9 @@ class UserRuleValidationTest {
             "NZD 80",
             "HKD 100",
             "ZAR 1 299",
+            "ARS 1,299",
+            "CZK 500",
+            "TWD 100",
             "\$49.99",
             "USD",
             "CHF",
@@ -103,6 +106,7 @@ class UserRuleValidationTest {
         assertThat(latin.matches("MYHDFC Bank statement")).isFalse()
         assertThat(canonical.matches("Try our Cafe\u0301 menu today")).isTrue()
         assertThat(fullFold.matches("STRASSE closure")).isTrue()
+        assertThat(fullFold.matches("STRAẞE closure")).isTrue()
         assertThat(supplementary.matches("letters 𐐨𐐩𐐪 here")).isTrue()
         assertThat(unicode.matches("आज मुंबई यात्रा शुरू हुई")).isTrue()
         assertThat(unicode.matches("आज मुंबई यात्राएं शुरू हुईं")).isFalse()
@@ -112,6 +116,7 @@ class UserRuleValidationTest {
     fun `one equivalence key covers canonical and full-fold forms`() {
         assertThat(UserRuleKeyword.areEquivalent("Café", "Cafe\u0301")).isTrue()
         assertThat(UserRuleKeyword.areEquivalent("straße", "STRASSE")).isTrue()
+        assertThat(UserRuleKeyword.areEquivalent("straße", "STRAẞE")).isTrue()
         assertThat(UserRuleKeyword.areEquivalent("ＡＢＣ  bank", "abc bank")).isTrue()
     }
 

@@ -239,6 +239,36 @@ class ScreenshotRepositoryRuleMutationTest {
     }
 
     @Test
+    fun `retrying an interrupted edit reports recovered rows for scheduling`() = runTest {
+        repository.addRule("alpha rule", ScreenshotCategory.DOCUMENTS)
+        val rule = repository.currentRules().single()
+        val ownedId = insert(
+            category = rule.category,
+            source = CategorySource.USER_RULE,
+            matchedRuleId = rule.id,
+            primaryValue = "stale value",
+        )
+
+        val interrupted = ruleStore.update(
+            ruleId = rule.id,
+            keyword = "beta rule",
+            category = ScreenshotCategory.PAYMENTS,
+        ) as RuleUpdateResult.Updated
+        assertThat(interrupted.pendingMutation).isNotNull()
+
+        val retried = repository.editRule(
+            ruleId = rule.id,
+            keyword = "beta rule",
+            category = ScreenshotCategory.PAYMENTS,
+        ) as RuleEditResult.Updated
+
+        assertThat(retried.requeuedCount).isEqualTo(1)
+        assertThat(ruleStore.pendingMutation()).isNull()
+        assertThat(row(ownedId).category).isEqualTo(ScreenshotCategory.PAYMENTS)
+        assertThat(row(ownedId).indexState).isEqualTo(IndexState.PENDING)
+    }
+
+    @Test
     fun `legacy equivalent collisions preserve both DataStore ids and Room owners`() = runTest {
         val field = '\u001F'
         dataStore.edit { prefs ->

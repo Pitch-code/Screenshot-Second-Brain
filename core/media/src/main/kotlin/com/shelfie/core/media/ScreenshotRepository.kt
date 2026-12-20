@@ -289,7 +289,7 @@ class ScreenshotRepository @Inject constructor(
         if (!validation.isValid) return RuleEditResult.InvalidKeyword(validation)
 
         return ruleMutationCoordinator.withRuleLock {
-            recoverPendingRuleMutationLocked()
+            val recoveredBeforeEdit = recoverPendingRuleMutationLocked()
             when (val updated = ruleStore.update(ruleId, validation.normalized, category)) {
                 is RuleUpdateResult.InvalidKeyword ->
                     RuleEditResult.InvalidKeyword(updated.validation)
@@ -314,7 +314,7 @@ class ScreenshotRepository @Inject constructor(
                     }
                     RuleEditResult.Updated(
                         rule = toUserRule(updated.rule),
-                        requeuedCount = requeued,
+                        requeuedCount = recoveredBeforeEdit + requeued,
                         backlogUpdatedCount = backlogUpdated,
                     )
                 }
