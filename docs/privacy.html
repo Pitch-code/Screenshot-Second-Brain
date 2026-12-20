@@ -67,7 +67,7 @@
 <body>
 
 <h1>Privacy Policy</h1>
-<p class="sub">Shelfie — screenshot finder for Android<br>Last updated: 2 August 2026</p>
+<p class="sub">Shelfie — screenshot finder for Android<br>Last updated: 20 December 2026</p>
 
 <div class="card">
   <p><strong>The short version.</strong> Your screenshots and the text inside them stay on your phone.
@@ -94,15 +94,20 @@ only see the screenshots you have chosen.</p>
 that is bundled inside the app itself. No image and no recognised text is sent anywhere for
 processing. The model does not need to be downloaded, and works with your phone in aeroplane
 mode.</p>
-<p>The results — the recognised text, a category, and basic details such as file name, size and
-date — are written to a private database that belongs to the app. Android prevents other apps
-from reading it.</p>
+<p>The results — recognised text, categories, basic file details, local notes, Keep choices,
+reminder times, and the most recent viewer-open time and open count recorded by this app
+version — are written to a private database that belongs to the app. Shelfie uses the local
+open fields only to avoid suggesting recently viewed screenshots during age-based cleanup.
+Android prevents other apps from reading this database, and none of these fields leaves your
+device.</p>
 
 <h2>What Shelfie sends off your device</h2>
 <p><strong>Nothing.</strong></p>
-<p>There is no analytics, no crash reporting, no advertising, and no tracking of any kind in this
-version of the app. There is no server component. We have no ability to see how many
-screenshots you have, what is in them, or what you search for.</p>
+<p>There is no analytics, crash reporting, advertising, or off-device tracking in this
+version of the app. Shelfie records viewer-open times and counts only in its private local
+database for age-based cleanup; those records are never transmitted. There is no server
+component. We have no ability to see how many screenshots you have, what is in them, what you
+open, or what you search for.</p>
 <p>At the time of writing this is verifiable rather than merely promised: the app does not
 declare Android's <code>INTERNET</code> permission, so the operating system will not allow it to
 open a network connection at all. You can check this yourself on the app's Play Store listing
@@ -117,7 +122,7 @@ under <em>App permissions</em>.</p>
   </tr>
   <tr>
     <td><code>POST_NOTIFICATIONS</code></td>
-    <td>Optional. Used only to tell you when a long first-time scan has finished. Declining it does not affect anything else.</td>
+    <td>Optional. Used to tell you when a long first-time scan has finished and to deliver screenshot reminders you choose to set. Reminder notifications use generic lock-screen copy and never include screenshot content, recognised text, notes, filenames, categories or detected values. Declining this permission does not affect search or organisation.</td>
   </tr>
   <tr>
     <td><code>com.android.vending.BILLING</code></td>
@@ -140,8 +145,8 @@ a new device restores it automatically.</p>
 
 <h2>Your control over your data</h2>
 <ul>
-  <li><strong>Export.</strong> Settings contains an option to save everything Shelfie has
-  extracted as a plain text file, so you can read it yourself.</li>
+  <li><strong>Export.</strong> Settings contains an option to save recognised text,
+  categories, key values, file details, and local notes as a plain text file you choose.</li>
   <li><strong>Delete individual items.</strong> Removing a screenshot from Shelfie removes its
   recognised text from the app's index.</li>
   <li><strong>Delete everything.</strong> Clearing the app's storage in Android Settings, or
@@ -152,8 +157,8 @@ a new device restores it automatically.</p>
 delete on request.</p>
 
 <h2>Children</h2>
-<p>Shelfie is a general-purpose utility and is not directed at children. It does not knowingly
-collect information from anyone, of any age, because it does not collect information at all.</p>
+<p>Shelfie is a general-purpose utility and is not directed at children. It does not
+knowingly transmit or receive personal information from anyone of any age.</p>
 
 <h2>Changes to this policy</h2>
 <p>If a future version of Shelfie changes what it accesses or transmits, this policy will be
@@ -166,7 +171,7 @@ would be described here explicitly, including exactly what is sent and by whom.<
 <a href="mailto:veerar77@gmail.com">veerar77@gmail.com</a></p>
 
 <footer>
-  Shelfie · Privacy Policy · Last updated 2 August 2026
+  Shelfie · Privacy Policy · Last updated 20 December 2026
 </footer>
 
 </body>

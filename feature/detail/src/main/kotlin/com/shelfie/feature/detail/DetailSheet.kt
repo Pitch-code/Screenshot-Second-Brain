@@ -1,5 +1,7 @@
 package com.shelfie.feature.detail
 
+import android.Manifest
+import androidx.annotation.StringRes
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -29,6 +31,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -44,7 +47,10 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import com.shelfie.feature.detail.R
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -57,6 +63,10 @@ import com.shelfie.core.model.Folder
 import com.shelfie.core.designsystem.component.DetailActionChip
 import com.shelfie.core.designsystem.component.EntityChip
 import com.shelfie.core.classify.UserRuleKeyword
+import com.shelfie.core.media.MAX_USER_NOTE_LENGTH
+import com.shelfie.core.media.ReminderPreset
+import com.shelfie.core.media.reminderNotificationAvailability
+import com.shelfie.core.media.reminderNotificationSettingsIntent
 import com.shelfie.core.model.ScreenshotAction
 
 /**
@@ -77,6 +87,8 @@ fun DetailSheet(
     onDeleted: () -> Unit = {},
     viewModel: DetailViewModel = hiltViewModel(key = "detail-$screenshotId"),
 ) {
+    val context = LocalContext.current
+
     // Declining restores the soft-deleted row and takes the file back out of the bin,
     // so cancelling genuinely cancels.
     val deleteLauncher = rememberLauncherForActivityResult(
@@ -86,6 +98,17 @@ fun DetailSheet(
             viewModel.selection.onDeleteConfirmed()
         } else {
             viewModel.selection.onDeleteCancelled()
+        }
+    }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        val availability = reminderNotificationAvailability(context)
+        val action = viewModel.onNotificationPermissionResult(granted, availability)
+        if (action == ReminderPermissionAction.OPEN_SETTINGS) {
+            runCatching {
+                context.startActivity(reminderNotificationSettingsIntent(context, availability))
+            }
         }
     }
 
@@ -102,8 +125,20 @@ fun DetailSheet(
     // needing a second drag before anything useful was visible.
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    val context = LocalContext.current
     val launcher = remember(context) { ScreenshotActionLauncher(context) }
+    val onSetReminder: (ReminderPreset) -> Unit = { preset ->
+        val availability = reminderNotificationAvailability(context)
+        when (viewModel.onReminderPresetSelected(preset, availability)) {
+            ReminderPermissionAction.REQUEST_PERMISSION ->
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+
+            ReminderPermissionAction.OPEN_SETTINGS -> runCatching {
+                context.startActivity(reminderNotificationSettingsIntent(context, availability))
+            }
+
+            ReminderPermissionAction.SCHEDULE -> Unit
+        }
+    }
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         if (state.isLoading || state.screenshot == null) {
@@ -224,6 +259,160 @@ fun DetailSheet(
                 style = MaterialTheme.typography.labelLarge,
             )
             MetadataRows(screenshot = screenshot, metadata = state.metadata)
+
+            HorizontalDivider()
+
+            Text(
+                text = stringResource(R.string.detail_note_heading),
+                style = MaterialTheme.typography.labelLarge,
+            )
+            Text(
+                text = stringResource(R.string.detail_note_explanation),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedTextField(
+                value = state.noteDraft,
+                onValueChange = viewModel::onNoteChanged,
+                modifier = Modifier.fillMaxWidth(),
+                enabled = state.isNoteReady && !state.isNoteSaving,
+                label = { Text(stringResource(R.string.detail_note_label)) },
+                minLines = 3,
+                maxLines = 6,
+                supportingText = {
+                    Text(
+                        stringResource(
+                            R.string.detail_note_character_count,
+                            state.noteDraft.length,
+                            MAX_USER_NOTE_LENGTH,
+                        ),
+                    )
+                },
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                TextButton(
+                    onClick = viewModel::clearNote,
+                    enabled = state.isNoteReady &&
+                        !state.isNoteSaving &&
+                        (state.savedNote.isNotEmpty() || state.noteDraft.isNotEmpty()),
+                ) {
+                    Text(stringResource(R.string.detail_note_clear))
+                }
+                TextButton(
+                    onClick = viewModel::saveNote,
+                    enabled = state.isNoteReady &&
+                        state.hasUnsavedNote &&
+                        !state.isNoteSaving,
+                ) {
+                    Text(
+                        stringResource(
+                            if (state.isNoteSaving) {
+                                R.string.detail_note_saving
+                            } else {
+                                R.string.detail_note_save
+                            },
+                        ),
+                    )
+                }
+            }
+
+            HorizontalDivider()
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .toggleable(
+                        value = screenshot.isKept,
+                        enabled = !state.isKeepSaving,
+                        role = Role.Switch,
+                        onValueChange = viewModel::setKept,
+                    )
+                    .padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.detail_keep_heading),
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                    Text(
+                        text = stringResource(R.string.detail_keep_explanation),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = screenshot.isKept,
+                    onCheckedChange = null,
+                    enabled = !state.isKeepSaving,
+                )
+            }
+
+            HorizontalDivider()
+
+            Text(
+                text = stringResource(R.string.detail_reminder_heading),
+                style = MaterialTheme.typography.labelLarge,
+            )
+            Text(
+                text = stringResource(R.string.detail_reminder_explanation),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            screenshot.reminderAt?.let { reminderAt ->
+                MetadataFormat.timestamp(reminderAt * 1_000L)?.let { formatted ->
+                    Text(
+                        text = stringResource(R.string.detail_reminder_current, formatted),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                TextButton(
+                    onClick = { onSetReminder(ReminderPreset.TOMORROW) },
+                    enabled = !state.isReminderSaving,
+                ) { Text(stringResource(R.string.detail_reminder_tomorrow)) }
+                TextButton(
+                    onClick = { onSetReminder(ReminderPreset.ONE_WEEK) },
+                    enabled = !state.isReminderSaving,
+                ) { Text(stringResource(R.string.detail_reminder_one_week)) }
+                TextButton(
+                    onClick = { onSetReminder(ReminderPreset.ONE_MONTH) },
+                    enabled = !state.isReminderSaving,
+                ) { Text(stringResource(R.string.detail_reminder_one_month)) }
+                if (screenshot.reminderAt != null) {
+                    TextButton(
+                        onClick = viewModel::removeReminder,
+                        enabled = !state.isReminderSaving,
+                    ) { Text(stringResource(R.string.detail_reminder_remove)) }
+                }
+            }
+
+            state.message?.let { message ->
+                Text(
+                    text = stringResource(message.stringRes),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (message.isError) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.primary
+                    },
+                    modifier = Modifier.semantics {
+                        liveRegion = LiveRegionMode.Polite
+                    },
+                )
+            }
 
             HorizontalDivider()
 
@@ -525,6 +714,33 @@ internal fun CategoryPickerDialog(
     )
 }
 
+
+@get:StringRes
+private val DetailMessage.stringRes: Int
+    get() = when (this) {
+        DetailMessage.NOTE_SAVED -> R.string.detail_note_saved
+        DetailMessage.NOTE_CLEARED -> R.string.detail_note_cleared
+        DetailMessage.NOTE_SAVE_FAILED -> R.string.detail_note_save_failed
+        DetailMessage.KEPT -> R.string.detail_keep_saved
+        DetailMessage.KEEP_REMOVED -> R.string.detail_keep_removed
+        DetailMessage.KEEP_SAVE_FAILED -> R.string.detail_keep_save_failed
+        DetailMessage.REMINDER_SET -> R.string.detail_reminder_set
+        DetailMessage.REMINDER_SET_FAILED -> R.string.detail_reminder_set_failed
+        DetailMessage.REMINDER_REMOVED -> R.string.detail_reminder_removed
+        DetailMessage.REMINDER_REMOVE_FAILED -> R.string.detail_reminder_remove_failed
+        DetailMessage.REMINDER_PERMISSION_DENIED ->
+            R.string.detail_reminder_permission_denied
+        DetailMessage.REMINDER_NOTIFICATIONS_DISABLED ->
+            R.string.detail_reminder_notifications_disabled
+    }
+
+private val DetailMessage.isError: Boolean
+    get() = this == DetailMessage.NOTE_SAVE_FAILED ||
+        this == DetailMessage.KEEP_SAVE_FAILED ||
+        this == DetailMessage.REMINDER_SET_FAILED ||
+        this == DetailMessage.REMINDER_REMOVE_FAILED ||
+        this == DetailMessage.REMINDER_PERMISSION_DENIED ||
+        this == DetailMessage.REMINDER_NOTIFICATIONS_DISABLED
 
 /**
  * Date, dimensions, size and location.

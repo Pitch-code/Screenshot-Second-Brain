@@ -15,12 +15,12 @@ import com.shelfie.core.database.entity.ScreenshotTextEntity
         ScreenshotTextEntity::class,
         FolderEntity::class,
     ],
-    version = 5,
+    version = 6,
     exportSchema = true,
-    // v1-v4 were additive auto-migrations. v5 needs a real migration because
-    // legacy confidence=1.0 rows must be conservatively marked MANUAL rather
-    // than merely receiving the column default. Never use a destructive
-    // fallback: silently wiping a user's index is worse than failing loudly.
+    // v1-v4 were additive auto-migrations. v5 rewrites legacy ownership and v6
+    // adds local usage/note/reminder state through explicit, additive migrations.
+    // Never use a destructive fallback: silently wiping a user's index is worse
+    // than failing loudly.
     autoMigrations = [
         AutoMigration(from = 1, to = 2),
         AutoMigration(from = 2, to = 3),

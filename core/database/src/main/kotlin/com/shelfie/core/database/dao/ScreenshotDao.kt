@@ -49,8 +49,9 @@ interface ScreenshotDao {
 
     /**
      * Refreshes the durable local copy and makes an explicit picker re-import
-     * visible and eligible for a fresh indexing attempt. Folder/category choices
-     * are deliberately retained; generated values and quality signals are cleared.
+     * visible and eligible for a fresh indexing attempt. Folder/category choices and
+     * live reminder ownership are retained; a deleted row can never resurrect an old
+     * reminder. Generated values and quality signals are cleared.
      */
     @Query(
         """
@@ -71,7 +72,11 @@ interface ScreenshotDao {
             primary_action = NULL,
             perceptual_hash = NULL,
             blur_score = NULL,
-            indexed_at = NULL
+            indexed_at = NULL,
+            reminder_at = CASE
+                WHEN is_deleted = 1 THEN NULL
+                ELSE reminder_at
+            END
         WHERE media_store_id = :mediaStoreId AND source = 'PICKER'
         """,
     )
@@ -529,7 +534,9 @@ interface ScreenshotDao {
     @Query(
         """
         UPDATE screenshots
-        SET is_deleted = 1, deleted_at = :deletedAt
+        SET is_deleted = 1,
+            deleted_at = :deletedAt,
+            reminder_at = NULL
         WHERE id IN (:ids)
           AND (
             deleted_at IS NULL
@@ -566,7 +573,9 @@ interface ScreenshotDao {
     @Query(
         """
         UPDATE screenshots
-        SET is_deleted = 1, deleted_at = $CONFIRMATION_STAGED_AT
+        SET is_deleted = 1,
+            deleted_at = $CONFIRMATION_STAGED_AT,
+            reminder_at = NULL
         WHERE id IN (:ids)
           AND (
             deleted_at IS NULL
@@ -602,6 +611,7 @@ interface ScreenshotDao {
         UPDATE screenshots
         SET is_deleted = 0,
             deleted_at = NULL,
+            reminder_at = NULL,
             index_state = CASE
                 WHEN index_state = 'IN_PROGRESS' THEN 'PENDING'
                 ELSE index_state
@@ -626,6 +636,7 @@ interface ScreenshotDao {
         UPDATE screenshots
         SET is_deleted = 0,
             deleted_at = NULL,
+            reminder_at = NULL,
             index_state = CASE
                 WHEN index_state = 'IN_PROGRESS' THEN 'PENDING'
                 ELSE index_state
@@ -654,7 +665,9 @@ interface ScreenshotDao {
     @Query(
         """
         UPDATE screenshots
-        SET is_deleted = 1, deleted_at = $PERMANENT_DELETION_PENDING_AT
+        SET is_deleted = 1,
+            deleted_at = $PERMANENT_DELETION_PENDING_AT,
+            reminder_at = NULL
         WHERE id IN (:ids)
           AND (deleted_at IS NULL OR deleted_at != $LEGACY_MEDIA_TOMBSTONE_DELETED_AT)
         """,
@@ -681,6 +694,7 @@ interface ScreenshotDao {
         UPDATE screenshots
         SET is_deleted = 0,
             deleted_at = NULL,
+            reminder_at = NULL,
             index_state = CASE
                 WHEN index_state = 'IN_PROGRESS' THEN 'PENDING'
                 ELSE index_state
@@ -735,7 +749,12 @@ interface ScreenshotDao {
             deleted_at = $LEGACY_MEDIA_TOMBSTONE_DELETED_AT,
             local_thumbnail_path = NULL,
             last_error = NULL,
-            folder_id = NULL
+            folder_id = NULL,
+            user_note = NULL,
+            last_opened_at = NULL,
+            open_count = 0,
+            is_kept = 0,
+            reminder_at = NULL
         WHERE id IN (:ids) AND source = 'MEDIA_STORE'
         """,
     )
@@ -861,6 +880,64 @@ interface ScreenshotDao {
 
     @Query("SELECT text FROM screenshot_text_fts WHERE rowid = :screenshotId")
     suspend fun textFor(screenshotId: Long): String?
+
+    /**
+     * Records one full-screen viewer presentation in a single SQL statement. Both
+     * fields change atomically, so concurrent opens cannot lose an increment.
+     */
+    @Query(
+        """
+        UPDATE screenshots
+        SET last_opened_at = :openedAt,
+            open_count = open_count + 1
+        WHERE id = :id AND is_deleted = 0
+        """,
+    )
+    suspend fun recordOpened(id: Long, openedAt: Long): Int
+
+    /** Notes are local metadata; null means that no note is saved. */
+    @Query("UPDATE screenshots SET user_note = :note WHERE id = :id AND is_deleted = 0")
+    suspend fun setUserNote(id: Long, note: String?): Int
+
+    /** Keep applies only to the age-based cleanup query below. */
+    @Query("UPDATE screenshots SET is_kept = :kept WHERE id = :id AND is_deleted = 0")
+    suspend fun setKept(id: Long, kept: Boolean): Int
+
+    /** Persists or removes a one-time local reminder for a live screenshot. */
+    @Query("UPDATE screenshots SET reminder_at = :reminderAt WHERE id = :id AND is_deleted = 0")
+    suspend fun setReminderAt(id: Long, reminderAt: Long?): Int
+
+    /** Compare-and-clear prevents a replaced worker from erasing a newer reminder. */
+    @Query(
+        """
+        UPDATE screenshots SET reminder_at = NULL
+        WHERE id = :id AND reminder_at = :expectedReminderAt
+        """,
+    )
+    suspend fun clearReminderIfMatches(id: Long, expectedReminderAt: Long): Int
+
+    /** Checks delivery ownership without mutating durable reminder state. */
+    @Query(
+        """
+        SELECT EXISTS(
+            SELECT 1 FROM screenshots
+            WHERE id = :id
+              AND is_deleted = 0
+              AND reminder_at = :expectedReminderAt
+        )
+        """,
+    )
+    suspend fun reminderMatches(id: Long, expectedReminderAt: Long): Boolean
+
+    /** Durable reminders used to repair missing WorkManager requests at app start. */
+    @Query(
+        """
+        SELECT id, reminder_at AS reminderAt FROM screenshots
+        WHERE is_deleted = 0 AND reminder_at IS NOT NULL
+        ORDER BY reminder_at ASC, id ASC
+        """,
+    )
+    suspend fun persistedReminders(): List<PersistedReminder>
 
     /**
      * The indexing work queue. Ordered newest-first so every foreground or
@@ -1188,6 +1265,7 @@ interface ScreenshotDao {
                s.date_added AS dateAdded,
                s.category AS category,
                s.primary_value AS primaryValue,
+               s.user_note AS userNote,
                f.text AS text
         FROM screenshots AS s
         LEFT JOIN screenshot_text_fts AS f ON s.id = f.rowid
@@ -1386,17 +1464,24 @@ interface ScreenshotDao {
     suspend fun blurryScreenshots(threshold: Float): List<ScreenshotEntity>
 
     /**
-     * Screenshots older than the cleanup age threshold. Shelfie does not track
-     * opens yet, so this query intentionally makes no usage claim.
+     * Conservative age-review candidates. A null last_opened_at means only that no
+     * viewer presentation has been recorded since tracking started in schema v6. Keep excludes
+     * a row from this query alone; duplicate and unreadable review remain independent.
      */
     @Query(
         """
         SELECT * FROM screenshots
-        WHERE is_deleted = 0 AND date_added < :olderThan
+        WHERE is_deleted = 0
+          AND date_added < :olderThan
+          AND is_kept = 0
+          AND (last_opened_at IS NULL OR last_opened_at < :notOpenedSince)
         ORDER BY date_added ASC
         """,
     )
-    suspend fun olderThan(olderThan: Long): List<ScreenshotEntity>
+    suspend fun olderNotRecentlyOpened(
+        olderThan: Long,
+        notOpenedSince: Long,
+    ): List<ScreenshotEntity>
 
     /*
      * pagedDeleted and observeDeletedCount once existed for a deleted-items browser
@@ -1512,7 +1597,14 @@ data class ExportRow(
     val dateAdded: Long,
     val category: ScreenshotCategory,
     val primaryValue: String?,
+    val userNote: String?,
     val text: String?,
+)
+
+/** One durable one-time reminder, used to reconcile WorkManager after restore. */
+data class PersistedReminder(
+    val id: Long,
+    val reminderAt: Long,
 )
 
 /** An id paired with its recognised text, for backlog reclassification. */

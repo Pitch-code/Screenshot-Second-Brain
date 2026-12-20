@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.core.net.toUri
 import com.google.common.truth.Truth.assertThat
 import java.io.File
+import java.io.FileNotFoundException
 import java.util.Base64
 import org.junit.Before
 import org.junit.Rule
@@ -105,10 +106,16 @@ class BitmapDecoderBoundsTest {
     }
 
     @Test
-    fun `decodeDownsampled returns null when the file is missing`() {
+    fun `decodeDownsampled reports a missing file distinctly`() {
         val missing = Uri.fromFile(File(temporaryFolder.root, "gone.png"))
 
-        assertThat(decoder.decodeDownsampled(missing)).isNull()
+        var missingFailure = false
+        try {
+            decoder.decodeDownsampled(missing)
+        } catch (_: FileNotFoundException) {
+            missingFailure = true
+        }
+        assertThat(missingFailure).isTrue()
     }
 
     @Test
@@ -164,9 +171,21 @@ class BitmapDecoderBoundsTest {
     fun `readBounds returns null for a missing bare filesystem path`() {
         val missing = File(temporaryFolder.root, "gone.png").absolutePath.toUri()
 
-        // Still null rather than an exception, on the path that no longer goes
-        // through ContentResolver.
+        // Metadata callers still receive null rather than an exception.
         assertThat(decoder.readBounds(missing)).isNull()
+    }
+
+    @Test
+    fun `decodeDownsampled reports a missing bare filesystem path distinctly`() {
+        val missing = File(temporaryFolder.root, "gone.png").absolutePath.toUri()
+
+        var missingFailure = false
+        try {
+            decoder.decodeDownsampled(missing)
+        } catch (_: FileNotFoundException) {
+            missingFailure = true
+        }
+        assertThat(missingFailure).isTrue()
     }
 
     private companion object {

@@ -33,6 +33,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.shelfie.app.navigation.ShelfieDestination
 import com.shelfie.app.navigation.ShelfieNavHost
+import com.shelfie.core.media.ScreenshotOpenRequest
 import com.shelfie.feature.detail.ScreenshotViewer
 import com.shelfie.feature.onboarding.OnboardingScreen
 
@@ -46,6 +47,8 @@ import com.shelfie.feature.onboarding.OnboardingScreen
 @Composable
 fun ShelfieApp(
     startOnSearch: Boolean = false,
+    pendingScreenshotRequest: ScreenshotOpenRequest? = null,
+    onScreenshotRequestConsumed: (ScreenshotOpenRequest) -> Boolean = { false },
     navController: NavHostController = rememberNavController(),
     viewModel: ShelfieAppViewModel = hiltViewModel(),
 ) {
@@ -62,6 +65,8 @@ fun ShelfieApp(
         is ShelfieStartState.Ready -> MainShell(
             navController = navController,
             startOnSearch = startOnSearch,
+            pendingScreenshotRequest = pendingScreenshotRequest,
+            onScreenshotRequestConsumed = onScreenshotRequestConsumed,
             showWalkthrough = showWalkthrough,
             onWalkthroughFinished = viewModel::onWalkthroughFinished,
         )
@@ -72,6 +77,8 @@ fun ShelfieApp(
 private fun MainShell(
     navController: NavHostController,
     startOnSearch: Boolean = false,
+    pendingScreenshotRequest: ScreenshotOpenRequest? = null,
+    onScreenshotRequestConsumed: (ScreenshotOpenRequest) -> Boolean = { false },
     showWalkthrough: Boolean = false,
     onWalkthroughFinished: () -> Unit = {},
 ) {
@@ -107,6 +114,17 @@ private fun MainShell(
      */
     var viewingScreenshotId: Long? by rememberSaveable { mutableStateOf(null) }
     val onScreenshotClick: (Long) -> Unit = { id -> viewingScreenshotId = id }
+
+    // This shell exists only after onboarding is complete, and its parent lock gate
+    // composes it only after unlock. Consuming the request prevents recomposition from
+    // reopening a viewer the user has already dismissed.
+    LaunchedEffect(pendingScreenshotRequest) {
+        routeScreenshotRequest(
+            request = pendingScreenshotRequest,
+            consume = onScreenshotRequestConsumed,
+            open = { viewingScreenshotId = it },
+        )
+    }
 
     // Bounds of the navigation bar/rail, so the walkthrough can spotlight the live
     // tabs rather than describe them from nowhere.
@@ -192,6 +210,18 @@ private fun MainShell(
             )
         }
     }
+}
+
+/** Pure shell hand-off used by the intent routing test. */
+internal fun routeScreenshotRequest(
+    request: ScreenshotOpenRequest?,
+    consume: (ScreenshotOpenRequest) -> Boolean,
+    open: (Long) -> Unit,
+): Boolean {
+    val accepted = request ?: return false
+    if (!consume(accepted)) return false
+    open(accepted.screenshotId)
+    return true
 }
 
 @Composable

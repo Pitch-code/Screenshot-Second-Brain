@@ -40,6 +40,9 @@ class ScreenshotDeletionLifecycleTest {
     private lateinit var thumbnailStore: ThumbnailStore
     private lateinit var pickerFiles: ConfigurablePickerFileDeletion
     private lateinit var deleter: ScreenshotDeleter
+    private lateinit var reminderWork: RecordingReminderWorkOperations
+    private lateinit var reminderScheduler: ReminderScheduler
+    private lateinit var reminderStateCoordinator: ReminderStateCoordinator
     private lateinit var thumbnailDirectory: File
     private var nextMediaStoreId = 1L
     private var nextPickerId = -1L
@@ -56,11 +59,16 @@ class ScreenshotDeletionLifecycleTest {
         pickerFiles = ConfigurablePickerFileDeletion(
             ThumbnailPickerFileDeletionBoundary(thumbnailStore),
         )
+        reminderWork = RecordingReminderWorkOperations()
+        reminderStateCoordinator = ReminderStateCoordinator()
+        reminderScheduler = ReminderScheduler(dao, reminderWork, reminderStateCoordinator)
         deleter = ScreenshotDeleter(
             dao,
             requestFactory,
             pickerFiles,
             MediaMutationCoordinator(),
+            reminderScheduler,
+            reminderStateCoordinator,
         )
         thumbnailDirectory = File(context.filesDir, "picked_thumbnails")
         thumbnailDirectory.deleteRecursively()
@@ -71,6 +79,89 @@ class ScreenshotDeletionLifecycleTest {
     fun tearDown() {
         database.close()
         thumbnailDirectory.deleteRecursively()
+    }
+
+    @Test
+    fun `delete cancels reminder and undo cannot restore unscheduled metadata`() = runTest {
+        val row = insertMedia("reminder lifecycle")
+        val target = 2_000L
+        assertThat(
+            reminderScheduler.setReminder(
+                screenshotId = row.id,
+                targetEpochSeconds = target,
+                nowEpochSeconds = 1_000L,
+            ),
+        ).isTrue()
+        assertThat(reminderWork.targetsFor(row.id)).containsExactly(target)
+        reminderWork.cancelledNotificationIds.clear()
+
+        deleter.moveToRecentlyDeleted(listOf(row.id))
+
+        val hidden = dao.entityById(row.id)!!
+        assertThat(hidden.isDeleted).isTrue()
+        assertThat(hidden.reminderAt).isNull()
+        assertThat(reminderWork.targetsFor(row.id)).isEmpty()
+        assertThat(reminderWork.cancelledNotificationIds).contains(row.id)
+
+        var notified = false
+        com.shelfie.core.media.work.deliverCurrentReminder(
+            verifyCurrent = { dao.reminderMatches(row.id, target) },
+            notificationsAvailable = { true },
+            notify = { notified = true },
+            clearIfCurrent = { dao.clearReminderIfMatches(row.id, target) },
+        )
+        assertThat(notified).isFalse()
+
+        assertThat(deleter.restore(listOf(row.id))).isEqualTo(1)
+        val restored = dao.entityById(row.id)!!
+        assertThat(restored.isDeleted).isFalse()
+        assertThat(restored.reminderAt).isNull()
+        assertThat(dao.persistedReminders()).isEmpty()
+    }
+
+    @Test
+    fun `notification cancellation failure cannot commit screenshot deletion`() = runTest {
+        val row = insertMedia("cancel before delete")
+        val target = 2_000L
+        reminderScheduler.setReminder(row.id, target, nowEpochSeconds = 1_000L)
+        reminderWork.notificationCancellationFailure = IllegalStateException("cancel failed")
+
+        var failure: Throwable? = null
+        try {
+            deleter.moveToRecentlyDeleted(listOf(row.id))
+        } catch (error: Throwable) {
+            failure = error
+        }
+
+        assertThat(failure).isInstanceOf(IllegalStateException::class.java)
+        val retained = dao.entityById(row.id)!!
+        assertThat(retained.isDeleted).isFalse()
+        assertThat(retained.reminderAt).isEqualTo(target)
+        assertThat(reminderWork.targetsFor(row.id)).containsExactly(target)
+    }
+
+    @Test
+    fun `automatic removal retracts a reminder notification delivered first`() = runTest {
+        val row = insertMedia("removed outside Shelfie")
+        val target = 2_000L
+        reminderScheduler.setReminder(row.id, target, nowEpochSeconds = 1_000L)
+        reminderWork.cancelledNotificationIds.clear()
+
+        var notificationPosted = false
+        com.shelfie.core.media.work.deliverCurrentReminder(
+            verifyCurrent = { dao.reminderMatches(row.id, target) },
+            notificationsAvailable = { true },
+            notify = { notificationPosted = true },
+            clearIfCurrent = { dao.clearReminderIfMatches(row.id, target) },
+        )
+        assertThat(notificationPosted).isTrue()
+        assertThat(dao.entityById(row.id)!!.reminderAt).isNull()
+
+        assertThat(deleter.removeMissingMediaRows(listOf(row.mediaStoreId))).isEqualTo(1)
+
+        assertThat(dao.entityById(row.id)).isNull()
+        assertThat(reminderWork.targetsFor(row.id)).isEmpty()
+        assertThat(reminderWork.cancelledNotificationIds).contains(row.id)
     }
 
     @Test
@@ -512,6 +603,34 @@ class ScreenshotDeletionLifecycleTest {
             if (mediaStoreId in throwingIds) error("forced picker deletion failure")
             if (mediaStoreId in retainedIds) return PickerFileDeletionResult.RETAINED
             return delegate.delete(mediaStoreId)
+        }
+    }
+
+    private class RecordingReminderWorkOperations : ReminderWorkOperations {
+        private val generations = linkedSetOf<Pair<Long, Long>>()
+        val cancelledNotificationIds = mutableListOf<Long>()
+        var notificationCancellationFailure: Throwable? = null
+
+        fun targetsFor(screenshotId: Long): List<Long> = generations
+            .filter { it.first == screenshotId }
+            .map { it.second }
+
+        override suspend fun enqueue(spec: ReminderScheduleSpec) {
+            generations += spec.screenshotId to spec.targetEpochSeconds
+        }
+
+        override suspend fun cancelGeneration(screenshotId: Long, targetEpochSeconds: Long) {
+            generations -= screenshotId to targetEpochSeconds
+        }
+
+        override suspend fun cancelNotification(screenshotId: Long) {
+            notificationCancellationFailure?.let { throw it }
+            cancelledNotificationIds += screenshotId
+        }
+
+        override suspend fun cancelAll(screenshotId: Long) {
+            generations.removeAll { it.first == screenshotId }
+            cancelNotification(screenshotId)
         }
     }
 

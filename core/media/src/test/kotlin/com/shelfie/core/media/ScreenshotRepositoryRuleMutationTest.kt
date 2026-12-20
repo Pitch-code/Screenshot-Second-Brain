@@ -89,8 +89,7 @@ class ScreenshotRepositoryRuleMutationTest {
             accessChecker = accessChecker,
             recoveryBarrier = IndexRecoveryBarrier(dao),
             ruleMutationCoordinator = ruleMutationCoordinator,
-            deleter = ScreenshotDeleter(
-                dao = dao,
+            deleter = newDeleter(
                 requestFactory = AndroidMediaStoreRequestFactory(context.contentResolver),
                 pickerFiles = ThumbnailPickerFileDeletionBoundary(
                     ThumbnailStore(
@@ -98,7 +97,6 @@ class ScreenshotRepositoryRuleMutationTest {
                         bitmapDecoder = BitmapDecoder(context.contentResolver),
                     ),
                 ),
-                mediaMutationCoordinator = MediaMutationCoordinator(),
             ),
         )
     }
@@ -542,11 +540,9 @@ class ScreenshotRepositoryRuleMutationTest {
             ),
             liveIds = setOf(liveMediaId),
         )
-        val deleter = ScreenshotDeleter(
-            dao = dao,
+        val deleter = newDeleter(
             requestFactory = AndroidMediaStoreRequestFactory(context.contentResolver),
             pickerFiles = PickerFileDeletionBoundary { PickerFileDeletionResult.DELETED },
-            mediaMutationCoordinator = MediaMutationCoordinator(),
         )
         val isolatedRepository = ScreenshotRepository(
             dao = dao,
@@ -593,11 +589,9 @@ class ScreenshotRepositoryRuleMutationTest {
             ),
         )
         val access = MediaAccessChecker(context)
-        val failingDeleter = ScreenshotDeleter(
-            dao = dao,
+        val failingDeleter = newDeleter(
             requestFactory = AndroidMediaStoreRequestFactory(context.contentResolver),
             pickerFiles = PickerFileDeletionBoundary { PickerFileDeletionResult.RETAINED },
-            mediaMutationCoordinator = MediaMutationCoordinator(),
         )
         val isolatedRepository = ScreenshotRepository(
             dao = dao,
@@ -685,11 +679,9 @@ class ScreenshotRepositoryRuleMutationTest {
             ),
             liveIds = setOf(discoveredMediaId),
         )
-        val failingPickerDeleter = ScreenshotDeleter(
-            dao = dao,
+        val failingPickerDeleter = newDeleter(
             requestFactory = AndroidMediaStoreRequestFactory(context.contentResolver),
             pickerFiles = PickerFileDeletionBoundary { PickerFileDeletionResult.RETAINED },
-            mediaMutationCoordinator = MediaMutationCoordinator(),
         )
         val isolatedRepository = ScreenshotRepository(
             dao = dao,
@@ -722,6 +714,26 @@ class ScreenshotRepositoryRuleMutationTest {
         assertThat(preferences.lastReconcileAt.first()).isEqualTo(now)
     }
 
+    private fun newDeleter(
+        requestFactory: MediaStoreRequestFactory,
+        pickerFiles: PickerFileDeletionBoundary,
+    ): ScreenshotDeleter {
+        val reminderStateCoordinator = ReminderStateCoordinator()
+        val reminderScheduler = ReminderScheduler(
+            dao,
+            NoOpReminderWorkOperations,
+            reminderStateCoordinator,
+        )
+        return ScreenshotDeleter(
+            dao = dao,
+            requestFactory = requestFactory,
+            pickerFiles = pickerFiles,
+            mediaMutationCoordinator = MediaMutationCoordinator(),
+            reminderScheduler = reminderScheduler,
+            reminderStateCoordinator = reminderStateCoordinator,
+        )
+    }
+
     private suspend fun insert(
         category: ScreenshotCategory,
         source: CategorySource,
@@ -752,6 +764,13 @@ class ScreenshotRepositoryRuleMutationTest {
     )
 
     private suspend fun row(id: Long): ScreenshotEntity = dao.byIds(listOf(id)).single()
+
+    private object NoOpReminderWorkOperations : ReminderWorkOperations {
+        override suspend fun enqueue(spec: ReminderScheduleSpec) = Unit
+        override suspend fun cancelGeneration(screenshotId: Long, targetEpochSeconds: Long) = Unit
+        override suspend fun cancelNotification(screenshotId: Long) = Unit
+        override suspend fun cancelAll(screenshotId: Long) = Unit
+    }
 
     private class FullMediaAccessChecker(context: Context) : MediaAccessChecker(context) {
         override fun current(): MediaAccess = MediaAccess.FULL

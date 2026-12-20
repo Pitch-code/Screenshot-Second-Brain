@@ -111,6 +111,24 @@ class ScreenshotRepository @Inject constructor(
     /** The recognised text, for the detail sheet. */
     suspend fun textFor(id: Long): String? = dao.textFor(id)
 
+    /** Records one open after the caller de-duplicates repeated loads of the same id. */
+    suspend fun recordOpened(
+        id: Long,
+        openedAt: Long = System.currentTimeMillis() / 1_000,
+    ): Boolean = dao.recordOpened(id, openedAt) == 1
+
+    /** Saves a local note. Blank text is represented as no note. */
+    suspend fun setUserNote(id: Long, note: String?): Boolean {
+        require(note == null || note.length <= MAX_USER_NOTE_LENGTH) {
+            "Screenshot notes are limited to $MAX_USER_NOTE_LENGTH characters"
+        }
+        val persisted = note?.takeIf { it.isNotBlank() }
+        return dao.setUserNote(id, persisted) == 1
+    }
+
+    /** Keep excludes only age-based cleanup; it does not alter other review groups. */
+    suspend fun setKept(id: Long, kept: Boolean): Boolean = dao.setKept(id, kept) == 1
+
     /**
      * Applies a manual re-categorisation.
      *
@@ -452,6 +470,7 @@ class ScreenshotRepository @Inject constructor(
             appendLine("Date added (epoch seconds): ${row.dateAdded}")
             appendLine("Category: ${row.category}")
             row.primaryValue?.let { appendLine("Key value: $it") }
+            row.userNote?.let { appendLine("Local note: $it") }
             appendLine("Text:")
             appendLine(row.text.orEmpty().ifBlank { "(no text recognised)" })
             appendLine()
@@ -710,7 +729,7 @@ class ScreenshotRepository @Inject constructor(
         val removed = if (missing.isEmpty()) {
             0
         } else {
-            runCatching { dao.removeByMediaStoreIds(missing) }.getOrDefault(0)
+            runCatching { deleter.removeMissingMediaRows(missing) }.getOrDefault(0)
         }
         return PruneResult(removed = removed, stagingRestored = stagedRestored)
     }
@@ -889,6 +908,9 @@ class ScreenshotRepository @Inject constructor(
         const val RECOVERY_WINDOW_SECONDS = 30L * 24 * 60 * 60
     }
 }
+
+/** Maximum UTF-16 character count accepted for a local screenshot note. */
+const val MAX_USER_NOTE_LENGTH = 500
 
 /** Rules and the process generation captured under the same mutation lock. */
 data class RuleSnapshot(

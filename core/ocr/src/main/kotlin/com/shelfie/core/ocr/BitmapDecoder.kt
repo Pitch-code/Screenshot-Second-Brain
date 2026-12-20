@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import java.io.File
+import java.io.FileNotFoundException
 import java.io.IOException
 import java.io.InputStream
 import javax.inject.Inject
@@ -35,8 +36,10 @@ class BitmapDecoder @Inject constructor(
      * reading the image bounds. Callers must not pass original dimensions for a URI
      * that points at a downscaled copy.
      *
-     * Returns null when the image cannot be decoded. The caller owns the returned
-     * bitmap and must [Bitmap.recycle] it after every consumer has finished.
+     * Returns null when present bytes cannot be decoded. A missing file throws
+     * [FileNotFoundException] so indexing can remove its row and reminder instead of
+     * misclassifying permanent absence as an unsupported image. The caller owns the
+     * returned bitmap and must [Bitmap.recycle] it after every consumer has finished.
      */
     fun decodeDownsampled(
         uri: Uri,
@@ -46,7 +49,7 @@ class BitmapDecoder @Inject constructor(
             ?.takeIf { (trustedWidth, trustedHeight) ->
                 trustedWidth > 0 && trustedHeight > 0
             }
-            ?: readBounds(uri)
+            ?: readBounds(uri, throwIfMissing = true)
             ?: return null
 
         val options = BitmapFactory.Options().apply {
@@ -90,8 +93,7 @@ class BitmapDecoder @Inject constructor(
         // which is a legal character in a filename.
         val path = if (scheme == null) uri.toString() else uri.path ?: return null
 
-        // Throws FileNotFoundException — an IOException — when the file is gone,
-        // which the callers already treat as undecodable.
+        // Missing files propagate to indexing, which removes their rows and reminders.
         return File(path).inputStream()
     }
 
@@ -104,6 +106,8 @@ class BitmapDecoder @Inject constructor(
             openStream(uri)?.use { stream ->
                 BitmapFactory.decodeStream(stream, null, options)
             }
+        } catch (e: FileNotFoundException) {
+            throw e
         } catch (e: IOException) {
             null
         } catch (e: OutOfMemoryError) {
@@ -121,13 +125,18 @@ class BitmapDecoder @Inject constructor(
      * Collapsing this into `openStream(uri)?.use { decodeStream(...) } ?: return null`
      * looks tidier and fails 100% of the time.
      */
-    fun readBounds(uri: Uri): Pair<Int, Int>? {
+    fun readBounds(uri: Uri): Pair<Int, Int>? =
+        readBounds(uri, throwIfMissing = false)
+
+    private fun readBounds(uri: Uri, throwIfMissing: Boolean): Pair<Int, Int>? {
         val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
 
         val stream = try {
             openStream(uri)
-        } catch (e: IOException) {
-            // Media rows can outlive the underlying file; treat as undecodable.
+        } catch (error: FileNotFoundException) {
+            if (throwIfMissing) throw error
+            null
+        } catch (_: IOException) {
             null
         } ?: return null
 

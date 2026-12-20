@@ -177,11 +177,19 @@ class PickerImportExpirySerializationTest {
         pickerFiles: PickerFileDeletionBoundary,
         recognizer: TextRecognitionEngine,
     ): Pair<PickerImporter, ScreenshotDeleter> {
+        val reminderStateCoordinator = ReminderStateCoordinator()
+        val reminderScheduler = ReminderScheduler(
+            dao,
+            NoOpReminderWorkOperations,
+            reminderStateCoordinator,
+        )
         val deleter = ScreenshotDeleter(
             dao = dao,
             requestFactory = UnusedRequestFactory,
             pickerFiles = pickerFiles,
             mediaMutationCoordinator = mediaMutationCoordinator,
+            reminderScheduler = reminderScheduler,
+            reminderStateCoordinator = reminderStateCoordinator,
         )
         val preferences = ShelfiePreferences(dataStore)
         val ruleStore = UserRuleStore(dataStore)
@@ -212,6 +220,8 @@ class PickerImportExpirySerializationTest {
             recoveryBarrier = recoveryBarrier,
             ruleStore = ruleStore,
             ruleMutationCoordinator = ruleMutationCoordinator,
+            reminderScheduler = reminderScheduler,
+            reminderStateCoordinator = reminderStateCoordinator,
         )
         val indexCoordinator = IndexCoordinator(
             repository = repository,
@@ -320,6 +330,13 @@ class PickerImportExpirySerializationTest {
 
     private object EmptyLabelEngine : ImageLabelEngine {
         override suspend fun label(bitmap: Bitmap): List<ImageLabelEvidence> = emptyList()
+    }
+
+    private object NoOpReminderWorkOperations : ReminderWorkOperations {
+        override suspend fun enqueue(spec: ReminderScheduleSpec) = Unit
+        override suspend fun cancelGeneration(screenshotId: Long, targetEpochSeconds: Long) = Unit
+        override suspend fun cancelNotification(screenshotId: Long) = Unit
+        override suspend fun cancelAll(screenshotId: Long) = Unit
     }
 
     private object UnusedRequestFactory : MediaStoreRequestFactory {

@@ -1,5 +1,6 @@
 package com.shelfie.app
 
+import android.content.Intent
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.fragment.app.FragmentActivity
@@ -16,6 +17,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.shelfie.core.designsystem.theme.ShelfieBackground
 import com.shelfie.core.designsystem.theme.ShelfieTheme
 import com.shelfie.core.media.ScreenshotContentObserver
+import com.shelfie.core.media.ScreenshotOpenRequestState
 import com.shelfie.core.model.ThemeMode
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
@@ -24,6 +26,8 @@ import javax.inject.Inject
 // FragmentActivity rather than ComponentActivity because BiometricPrompt requires one.
 // FragmentActivity extends ComponentActivity, so nothing else changes.
 class MainActivity : FragmentActivity() {
+
+    private lateinit var screenshotOpenRequests: ScreenshotOpenRequestState
 
     /**
      * Watches MediaStore while the app is in the foreground. Only a hint — the
@@ -43,18 +47,35 @@ class MainActivity : FragmentActivity() {
         super.onStop()
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        screenshotOpenRequests.accept(intent)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        screenshotOpenRequests.saveState(outState)
+        super.onSaveInstanceState(outState)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         // Edge-to-edge is enforced for apps targeting API 35+.
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
 
+        screenshotOpenRequests = ScreenshotOpenRequestState(savedInstanceState)
+        // Always inspect the current intent after restoring state. A process-dead task
+        // can receive a genuinely newer reminder together with non-null saved state.
+        screenshotOpenRequests.accept(intent)
         val openSearch = intent?.getBooleanExtra(EXTRA_OPEN_SEARCH, false) == true
 
         setContent {
             val appViewModel: ShelfieAppViewModel = hiltViewModel()
             val useDynamicColor by appViewModel.useDynamicColor.collectAsStateWithLifecycle()
             val themeMode by appViewModel.themeMode.collectAsStateWithLifecycle()
+            val pendingScreenshotRequest by screenshotOpenRequests.pendingRequest
+                .collectAsStateWithLifecycle()
 
             val darkTheme = when (themeMode) {
                 ThemeMode.SYSTEM -> isSystemInDarkTheme()
@@ -107,7 +128,14 @@ class MainActivity : FragmentActivity() {
                 ShelfieBackground {
                     // Outside the app, so nothing at all is composed while locked.
                     AppLockGate(enabled = appLockEnabled) {
-                        ShelfieApp(startOnSearch = openSearch, viewModel = appViewModel)
+                        ShelfieApp(
+                            startOnSearch = openSearch,
+                            pendingScreenshotRequest = pendingScreenshotRequest,
+                            onScreenshotRequestConsumed = { request ->
+                                screenshotOpenRequests.consume(request, intent)
+                            },
+                            viewModel = appViewModel,
+                        )
                     }
                 }
             }

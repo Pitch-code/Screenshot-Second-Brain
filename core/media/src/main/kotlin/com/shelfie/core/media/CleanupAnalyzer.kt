@@ -62,8 +62,11 @@ class CleanupAnalyzer @Inject constructor(
         val duplicates = findDuplicateGroups(limits)
         val blurry = dao.blurryScreenshots(ImageQuality.BLUR_VARIANCE_THRESHOLD.toFloat())
             .map(ScreenshotEntity::toDomain)
-        val older = dao.olderThan(nowSeconds - OLDER_THRESHOLD_SECONDS)
-            .map(ScreenshotEntity::toDomain)
+        val reviewCutoff = nowSeconds - OLDER_THRESHOLD_SECONDS
+        val older = dao.olderNotRecentlyOpened(
+            olderThan = reviewCutoff,
+            notOpenedSince = reviewCutoff,
+        ).map(ScreenshotEntity::toDomain)
 
         CleanupReport(
             duplicateGroups = duplicates.groups,
@@ -225,7 +228,7 @@ class CleanupAnalyzer @Inject constructor(
     }
 
     private companion object {
-        /** Six months. Open tracking does not exist, so age is the only claim made. */
+        /** Six months. Null usage means only "not opened since v6 tracking began". */
         const val OLDER_THRESHOLD_SECONDS = 182L * 24 * 60 * 60
     }
 

@@ -40,6 +40,8 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -90,6 +92,28 @@ private val SCRIM_HEIGHT = 168.dp
 private const val SCRIM_ALPHA = 0.55f
 
 /**
+ * Presentation-local gate. A new ScreenshotViewer composition gets a new instance,
+ * while recomposition, its nested Detail sheet, and Activity recreation keep the
+ * presentation identity that has already been counted.
+ */
+internal class ViewerPresentationOpenTracker(
+    private var presentedScreenshotId: Long? = null,
+) {
+    fun shouldRecordOpen(screenshotId: Long): Boolean {
+        if (presentedScreenshotId == screenshotId) return false
+        presentedScreenshotId = screenshotId
+        return true
+    }
+
+    internal fun snapshotForSave(): Long? = presentedScreenshotId
+}
+
+private val ViewerPresentationOpenTrackerSaver = Saver<ViewerPresentationOpenTracker, Long>(
+    save = { it.snapshotForSave() },
+    restore = { ViewerPresentationOpenTracker(it) },
+)
+
+/**
  * The screenshot itself, full screen, as the first thing a tap produces.
  *
  * Tapping a screenshot used to open a bottom sheet of extracted text over a small
@@ -111,7 +135,15 @@ fun ScreenshotViewer(
     onDismiss: () -> Unit,
     viewModel: DetailViewModel = hiltViewModel(key = "detail-$screenshotId"),
 ) {
-    LaunchedEffect(screenshotId) { viewModel.load(screenshotId) }
+    val presentationOpenTracker = rememberSaveable(
+        saver = ViewerPresentationOpenTrackerSaver,
+    ) { ViewerPresentationOpenTracker() }
+    LaunchedEffect(screenshotId) {
+        viewModel.load(screenshotId)
+        if (presentationOpenTracker.shouldRecordOpen(screenshotId)) {
+            viewModel.recordViewerOpen(screenshotId)
+        }
+    }
 
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val rulePreview by viewModel.rulePreview.collectAsStateWithLifecycle()
@@ -318,6 +350,7 @@ fun ScreenshotViewer(
         DetailSheet(
             screenshotId = screenshotId,
             onDismiss = { showDetails = false },
+            viewModel = viewModel,
             // The screenshot has just left the index, so staying on a full-screen view
             // of it would be showing something the rest of the app no longer lists.
             onDeleted = {

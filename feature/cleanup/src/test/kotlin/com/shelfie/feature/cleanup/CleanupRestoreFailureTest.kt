@@ -17,6 +17,10 @@ import com.shelfie.core.media.MediaMutationCoordinator
 import com.shelfie.core.media.MediaStoreRequestFactory
 import com.shelfie.core.media.PickerFileDeletionBoundary
 import com.shelfie.core.media.PickerFileDeletionResult
+import com.shelfie.core.media.ReminderScheduleSpec
+import com.shelfie.core.media.ReminderScheduler
+import com.shelfie.core.media.ReminderStateCoordinator
+import com.shelfie.core.media.ReminderWorkOperations
 import com.shelfie.core.media.ScreenshotDeleter
 import com.shelfie.core.model.ScreenshotSource
 import kotlinx.coroutines.Dispatchers
@@ -71,11 +75,19 @@ class CleanupRestoreFailureTest {
             )
         }
 
+        val reminderStateCoordinator = ReminderStateCoordinator()
+        val reminderScheduler = ReminderScheduler(
+            dao,
+            NoOpReminderWorkOperations,
+            reminderStateCoordinator,
+        )
         val deleter = ScreenshotDeleter(
             dao = dao,
             requestFactory = TestRequestFactory(context),
             pickerFiles = PickerFileDeletionBoundary { PickerFileDeletionResult.DELETED },
             mediaMutationCoordinator = MediaMutationCoordinator(),
+            reminderScheduler = reminderScheduler,
+            reminderStateCoordinator = reminderStateCoordinator,
         )
         viewModel = CleanupViewModel(
             CleanupAnalyzer(
@@ -150,6 +162,13 @@ class CleanupRestoreFailureTest {
             assertThat(viewModel.state.value.restoreRetryAvailable).isFalse()
             assertThat(database.screenshotDao().entityById(screenshotId)?.isDeleted).isFalse()
         }
+
+    private object NoOpReminderWorkOperations : ReminderWorkOperations {
+        override suspend fun enqueue(spec: ReminderScheduleSpec) = Unit
+        override suspend fun cancelGeneration(screenshotId: Long, targetEpochSeconds: Long) = Unit
+        override suspend fun cancelNotification(screenshotId: Long) = Unit
+        override suspend fun cancelAll(screenshotId: Long) = Unit
+    }
 
     private class TestRequestFactory(context: Context) : MediaStoreRequestFactory {
         private val sender = PendingIntent.getActivity(

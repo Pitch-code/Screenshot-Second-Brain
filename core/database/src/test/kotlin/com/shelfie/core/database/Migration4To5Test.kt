@@ -89,7 +89,7 @@ class Migration4To5Test {
             ShelfieDatabase::class.java,
             databaseName,
         )
-            .addMigrations(MIGRATION_4_5)
+            .addMigrations(MIGRATION_4_5, MIGRATION_5_6)
             .allowMainThreadQueries()
             .build()
         try {

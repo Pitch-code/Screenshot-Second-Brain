@@ -58,6 +58,9 @@ class ScreenshotIndexerOwnershipTest {
     private lateinit var ruleStore: UserRuleStore
     private lateinit var ruleStoreScope: CoroutineScope
     private lateinit var ruleMutationCoordinator: RuleMutationCoordinator
+    private lateinit var reminderStateCoordinator: ReminderStateCoordinator
+    private lateinit var reminderScheduler: ReminderScheduler
+    private lateinit var reminderWork: RecordingReminderWorkOperations
 
     @Before
     fun setUp() {
@@ -75,6 +78,13 @@ class ScreenshotIndexerOwnershipTest {
             ),
         )
         ruleMutationCoordinator = RuleMutationCoordinator()
+        reminderStateCoordinator = ReminderStateCoordinator()
+        reminderWork = RecordingReminderWorkOperations()
+        reminderScheduler = ReminderScheduler(
+            dao,
+            reminderWork,
+            reminderStateCoordinator,
+        )
     }
 
     @After
@@ -277,6 +287,29 @@ class ScreenshotIndexerOwnershipTest {
     }
 
     @Test
+    fun `missing decode removes reminder work and any posted notification`() = runTest {
+        val entity = insertMissingFixture()
+        val target = 2_000L
+        assertThat(
+            reminderScheduler.setReminder(
+                screenshotId = entity.id,
+                targetEpochSeconds = target,
+                nowEpochSeconds = 1_000L,
+            ),
+        ).isTrue()
+        reminderWork.cancelledNotificationIds.clear()
+
+        val outcome = indexer(RecordingRecognizer()).index(entity, nowSeconds = 1_500L)
+
+        assertThat(outcome).isEqualTo(IndexOutcome.Gone)
+        val hidden = dao.entityById(entity.id)!!
+        assertThat(hidden.isDeleted).isTrue()
+        assertThat(hidden.reminderAt).isNull()
+        assertThat(reminderWork.targetsFor(entity.id)).isEmpty()
+        assertThat(reminderWork.cancelledNotificationIds).contains(entity.id)
+    }
+
+    @Test
     fun `cancellation requeues claim and still recycles bitmap`() = runTest {
         val recognizer = RecordingRecognizer(cancel = true)
         val indexer = indexer(recognizer)
@@ -309,7 +342,27 @@ class ScreenshotIndexerOwnershipTest {
         recoveryBarrier = IndexRecoveryBarrier(dao),
         ruleStore = ruleStore,
         ruleMutationCoordinator = ruleMutationCoordinator,
+        reminderScheduler = reminderScheduler,
+        reminderStateCoordinator = reminderStateCoordinator,
     )
+
+    private suspend fun insertMissingFixture(): ScreenshotEntity {
+        val missingPath = File(temporaryFolder.root, "missing.png").absolutePath
+        val entity = ScreenshotEntity(
+            mediaStoreId = -456L,
+            uri = missingPath,
+            displayName = "missing.png",
+            relativePath = "",
+            dateAdded = 1_800_000_001L,
+            sizeBytes = 100,
+            width = 120,
+            height = 240,
+            source = ScreenshotSource.PICKER,
+            localThumbnailPath = missingPath,
+        )
+        val id = dao.insertDiscovered(entity)
+        return entity.copy(id = id)
+    }
 
     private suspend fun insertFixture(
         category: ScreenshotCategory = ScreenshotCategory.NOT_SORTED,
@@ -377,6 +430,32 @@ class ScreenshotIndexerOwnershipTest {
                 text = text,
                 blockCount = 1,
             )
+        }
+    }
+
+    private class RecordingReminderWorkOperations : ReminderWorkOperations {
+        private val generations = linkedSetOf<Pair<Long, Long>>()
+        val cancelledNotificationIds = mutableListOf<Long>()
+
+        fun targetsFor(screenshotId: Long): List<Long> = generations
+            .filter { it.first == screenshotId }
+            .map { it.second }
+
+        override suspend fun enqueue(spec: ReminderScheduleSpec) {
+            generations += spec.screenshotId to spec.targetEpochSeconds
+        }
+
+        override suspend fun cancelGeneration(screenshotId: Long, targetEpochSeconds: Long) {
+            generations -= screenshotId to targetEpochSeconds
+        }
+
+        override suspend fun cancelNotification(screenshotId: Long) {
+            cancelledNotificationIds += screenshotId
+        }
+
+        override suspend fun cancelAll(screenshotId: Long) {
+            generations.removeAll { it.first == screenshotId }
+            cancelNotification(screenshotId)
         }
     }
 
