@@ -63,11 +63,11 @@
         <item quantity="other">%d screenshots moved</item>
     </plurals>
     <plurals name="selection_deleted">
-        <item quantity="one">%d screenshot moved to your bin</item>
-        <item quantity="other">%d screenshots moved to your bin</item>
+        <item quantity="one">%d screenshot hidden from Shelfie</item>
+        <item quantity="other">%d screenshots hidden from Shelfie</item>
     </plurals>
     <string name="selection_undo">Undo</string>
-    <string name="selection_delete_index_only">Removed from Shelfie. Your phone does not allow this app to delete the files themselves.</string>
+    <string name="selection_delete_index_only">Shelfie hid the selected items. On this version of Android, MediaStore files stay on your device; Undo remains available.</string>
 
     <!-- User-created folders. -->
     <string name="folder_new">Create new folder…</string>

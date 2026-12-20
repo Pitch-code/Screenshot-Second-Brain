@@ -53,16 +53,24 @@ class ThumbnailStore @Inject constructor(
         }
     }
 
-    fun delete(key: String): Boolean = File(directory, "$key.jpg").let { it.exists() && it.delete() }
+    /**
+     * Removes the private copy for [key]. An already-missing file is success: there
+     * is no local data left to retain, so its database row can be finalized safely.
+     * The final existence check closes the race between the first check and delete;
+     * a false result therefore means the file is still present and safe to restore.
+     */
+    fun delete(key: String): Boolean = File(directory, "$key.jpg").let { file ->
+        !file.exists() || file.delete() || !file.exists()
+    }
 
     // pathFor, totalBytes and pruneExcept lived here and had no callers.
     //
     // pathFor was redundant: PickerImporter writes the saved path straight into the
     // row, so nothing ever needs to reconstruct it. Cleanup's storage figures come
     // from the size recorded per screenshot rather than from this directory. Orphaned
-    // copies are removed one at a time by ScreenshotDeleter.finalizeDeletion, so a
-    // sweep had nothing to sweep — and a sweep keyed on a set of ids is a dangerous
-    // thing to keep lying around untested, since being handed an incomplete set
+    // copies are removed one at a time by ScreenshotDeleter during permanent
+    // deletion or expiry, so a sweep had nothing to sweep. A sweep keyed on a set
+    // of ids is dangerous to keep untested, since being handed an incomplete set
     // deletes every thumbnail the caller forgot to mention.
 
     private companion object {

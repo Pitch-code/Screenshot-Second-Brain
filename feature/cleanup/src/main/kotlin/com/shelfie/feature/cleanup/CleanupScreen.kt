@@ -32,6 +32,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -47,6 +48,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.shelfie.core.designsystem.component.EmptyState
 import com.shelfie.core.designsystem.component.SelectableThumbnail
 import com.shelfie.core.model.ByteFormat
+import com.shelfie.core.model.ScreenshotSource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.pluralStringResource
 import com.shelfie.core.designsystem.component.resolve
@@ -72,10 +74,17 @@ fun CleanupScreen(
     }
 
     val resolvedMessage = state.lastMessage?.resolve()
-    LaunchedEffect(resolvedMessage) {
-        resolvedMessage?.let {
-            snackbarHostState.showSnackbar(it)
+    val retryLabel = stringResource(R.string.cleanup_retry)
+    LaunchedEffect(resolvedMessage, state.restoreRetryAvailable) {
+        resolvedMessage?.let { message ->
+            val result = snackbarHostState.showSnackbar(
+                message = message,
+                actionLabel = retryLabel.takeIf { state.restoreRetryAvailable },
+            )
             viewModel.onMessageShown()
+            if (result == SnackbarResult.ActionPerformed) {
+                viewModel.retryPendingRestore()
+            }
         }
     }
 
@@ -118,6 +127,13 @@ fun CleanupScreen(
 
 @Composable
 private fun Overview(state: CleanupUiState, onOpen: (CleanupGroup) -> Unit) {
+    val cleanupItems = state.report.duplicateGroups.flatMap { it.removable } +
+        state.report.blurry +
+        state.report.oldAndUnopened
+    val hasMediaStoreItems = cleanupItems.any { it.source == ScreenshotSource.MEDIA_STORE }
+    val hasPickerItems = cleanupItems.any { it.source == ScreenshotSource.PICKER }
+    val canStateExactReclaimableBytes = state.canDeleteFiles && !hasPickerItems
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
@@ -131,11 +147,17 @@ private fun Overview(state: CleanupUiState, onOpen: (CleanupGroup) -> Unit) {
                     color = MaterialTheme.colorScheme.primary,
                 )
                 Text(
-                    text = stringResource(R.string.cleanup_freeable),
+                    text = stringResource(
+                        if (canStateExactReclaimableBytes) {
+                            R.string.cleanup_freeable
+                        } else {
+                            R.string.cleanup_identified_size
+                        },
+                    ),
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                if (!state.canDeleteFiles) {
+                if (!state.canDeleteFiles && hasMediaStoreItems) {
                     Text(
                         text = stringResource(R.string.cleanup_no_delete_warning),
                         style = MaterialTheme.typography.bodySmall,
@@ -251,8 +273,9 @@ private fun CleanupCard(
 /**
  * Preview-before-delete.
  *
- * Nothing is ever deleted from the overview: the user always sees exactly which
- * images will go, and how much space that frees, before confirming.
+ * Nothing is ever deleted from the overview. The user sees exactly which images
+ * will go and, only when all selected files are confirmable MediaStore rows, the
+ * size that will actually be reclaimed.
  */
 @Composable
 private fun GroupDetail(
@@ -265,7 +288,14 @@ private fun GroupDetail(
     onDelete: () -> Unit,
 ) {
     val items = state.itemsFor(group)
-    val selectedBytes = items.filter { it.id in state.selectedIds }.sumOf { it.sizeBytes }
+    val selectedItems = items.filter { it.id in state.selectedIds }
+    val selectedBytes = selectedItems.sumOf { it.sizeBytes }
+    val deletionMode = cleanupDeletionMode(
+        screenshots = selectedItems.ifEmpty { items },
+        canDeleteMediaStoreFiles = state.canDeleteFiles,
+    )
+    val canStateExactReclaimableBytes = deletionMode == CleanupDeletionMode.SYSTEM_CONFIRMATION &&
+        selectedItems.all { it.source == ScreenshotSource.MEDIA_STORE }
 
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
@@ -317,12 +347,20 @@ private fun GroupDetail(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
-                text = pluralStringResource(
-                    R.plurals.cleanup_selected_summary,
-                    state.selectedIds.size,
-                    state.selectedIds.size,
-                    ByteFormat.format(selectedBytes),
-                ),
+                text = if (canStateExactReclaimableBytes) {
+                    pluralStringResource(
+                        R.plurals.cleanup_selected_summary,
+                        state.selectedIds.size,
+                        state.selectedIds.size,
+                        ByteFormat.format(selectedBytes),
+                    )
+                } else {
+                    pluralStringResource(
+                        R.plurals.cleanup_selected_count,
+                        state.selectedIds.size,
+                        state.selectedIds.size,
+                    )
+                },
                 style = MaterialTheme.typography.bodyLarge,
             )
             Button(
@@ -337,7 +375,14 @@ private fun GroupDetail(
                 Text(stringResource(R.string.cleanup_cancel))
             }
             Text(
-                text = stringResource(R.string.cleanup_recovery_note),
+                text = stringResource(
+                    when (deletionMode) {
+                        CleanupDeletionMode.SYSTEM_CONFIRMATION -> R.string.cleanup_recovery_note
+                        CleanupDeletionMode.PICKER_ONLY -> R.string.cleanup_picker_delete_note
+                        CleanupDeletionMode.INDEX_ONLY -> R.string.cleanup_index_only_note
+                        CleanupDeletionMode.MIXED_LEGACY -> R.string.cleanup_mixed_legacy_note
+                    },
+                ),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

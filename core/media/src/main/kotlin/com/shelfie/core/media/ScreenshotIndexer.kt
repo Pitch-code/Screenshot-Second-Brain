@@ -120,7 +120,9 @@ class ScreenshotIndexer @Inject constructor(
                             imageAnalyzer.analyze(decodedBitmap)
                         }
 
-                        if (initialClassification.source == CategorySource.MANUAL) {
+                        val committed = if (
+                            initialClassification.source == CategorySource.MANUAL
+                        ) {
                             // MANUAL ownership never depends on a sorting-rule snapshot.
                             persistIndexResult(
                                 entity = entity,
@@ -157,10 +159,16 @@ class ScreenshotIndexer @Inject constructor(
                             }
                         }
 
-                        // Empty recognised text is still a successful read. The row's
-                        // INDEXED state plus empty text records that without presenting
-                        // a normal photo as an error in diagnostics.
-                        IndexOutcome.Indexed
+                        if (committed) {
+                            // Empty recognised text is still a successful read. The
+                            // INDEXED state plus empty text records that without
+                            // presenting a normal photo as an error in diagnostics.
+                            IndexOutcome.Indexed
+                        } else {
+                            // Deletion or reactivation won after this work was claimed.
+                            // The guarded Room transaction discarded the stale result.
+                            IndexOutcome.Stale
+                        }
                     }
 
                     is OcrResult.Failure -> persistFailure(
@@ -316,6 +324,9 @@ enum class IndexOutcome {
 
     /** Another caller owns the row, or the row is no longer eligible. */
     AlreadyClaimed,
+
+    /** The claimed row was deleted, hidden, or reactivated before its result committed. */
+    Stale,
 
     /** Unreadable image; will not be retried. */
     Skipped,

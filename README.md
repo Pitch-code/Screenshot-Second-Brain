@@ -124,8 +124,8 @@ either way.
 **Phase 0 — foundation**
 - 9 → 12 Gradle modules wired through 7 local convention plugins, so SDK levels,
   Java level, Compose and Hilt setup are declared exactly once
-- Room schema with an **FTS4** search table, soft delete for the 30-day recovery
-  window, and enum-name-based type converters
+- Room schema with an **FTS4** search table, hidden-row retention for immediate
+  shelf/Find undo and 30-day expiry, and enum-name-based type converters
 - Material 3 Expressive theme, dark-first, dynamic colour
 - Adaptive shell: NavigationBar under 600dp, NavigationRail above
 - Vector launcher icon with foreground, background and **monochrome** layers
@@ -187,9 +187,10 @@ either way.
   is nearly free and runs during indexing.
 - Cleanup screen with **preview-before-delete**, honest reclaimable-storage figures
   in binary units matching Android's own storage settings, and select-all.
-- Two-stage deletion: soft delete into the **30-day Recently Deleted** window
-  first, then `MediaStore.createDeleteRequest` for the user's system confirmation.
-  Declining the dialog restores the rows, so cancelling really cancels.
+- Cleanup uses `MediaStore.createDeleteRequest` for permanent storage reclamation
+  and finalizes rows only after the user's system confirmation. Declining restores
+  every temporarily hidden row. Shelf/Find deletion remains a separate trash +
+  immediate-undo flow; there is no standalone deleted-items browser.
 - **No `WRITE_EXTERNAL_STORAGE`.** On Android 10 and below, deleting other apps'
   media would require it, so those devices get index-only cleanup and the UI says
   so plainly rather than silently failing.
@@ -247,8 +248,9 @@ either way.
 ### Not built yet
 
 Phase 6–7: Baseline Profiles and the macrobenchmark module, the accessibility and
-localisation passes, adaptive layout verification for API 37, the Recently Deleted
-UI, the category picker in the detail sheet, and launch assets.
+localisation passes, adaptive layout verification for API 37, a standalone
+browser for retained deleted items, the category picker in the detail sheet, and
+launch assets.
 See `docs/05-roadmap-and-tasks.md`.
 
 **Not code, but blocking release:** the broad photo-access declaration and the

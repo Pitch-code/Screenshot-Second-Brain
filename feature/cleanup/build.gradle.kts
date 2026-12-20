@@ -8,4 +8,7 @@ android {
 
 dependencies {
     implementation(projects.core.media)
+
+    testImplementation(libs.robolectric)
+    testImplementation(libs.androidx.room.testing)
 }

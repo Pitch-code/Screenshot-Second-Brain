@@ -110,7 +110,7 @@ data class ScreenshotEntity(
     @ColumnInfo(name = "attempt_count")
     val attemptCount: Int = 0,
 
-    /** Soft delete, so Cleanup can offer a 30-day recovery window. */
+    /** Hidden retention for shelf/Find undo and later expiry. */
     @ColumnInfo(name = "is_deleted")
     val isDeleted: Boolean = false,
 

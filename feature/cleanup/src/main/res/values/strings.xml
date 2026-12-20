@@ -5,7 +5,8 @@
     <string name="cleanup_empty_body">No duplicates, no unreadable captures, nothing gathering dust. Check back after a few hundred more screenshots.</string>
 
     <string name="cleanup_freeable">could be freed up</string>
-    <string name="cleanup_no_delete_warning">On this version of Android, Shelfie can remove these from its own list but cannot delete the files themselves.</string>
+    <string name="cleanup_identified_size">identified for cleanup</string>
+    <string name="cleanup_no_delete_warning">On this version of Android, Shelfie can permanently delete picker-owned copies. Other files can only be removed from Shelfie and will keep using device storage.</string>
 
     <string name="cleanup_duplicates_title">Duplicates</string>
     <plurals name="cleanup_duplicates_count">
@@ -33,25 +34,47 @@
         <item quantity="one">%1$d selected · %2$s to free</item>
         <item quantity="other">%1$d selected · %2$s to free</item>
     </plurals>
+    <plurals name="cleanup_selected_count">
+        <item quantity="one">%1$d selected</item>
+        <item quantity="other">%1$d selected</item>
+    </plurals>
     <string name="cleanup_delete_selected">Delete selected</string>
     <string name="cleanup_cancel">Cancel</string>
-    <!--
-      Was: "Deleted screenshots stay recoverable in Shelfie for 30 days."
 
-      That was not true on this screen. Cleanup exists to reclaim storage, so it uses
-      MediaStore.createDeleteRequest, which deletes the file outright — nothing is left
-      to recover from, and there is no Recently Deleted screen to recover it in. The
-      30-day window is real for the shelf's delete, which bins the file and offers an
-      undo instead, but promising it here was telling people a bulk delete was
-      reversible when it is the one place in the app that it is not.
-    -->
+    <!-- Cleanup is permanent when Shelfie owns the file or Android confirms it. -->
     <string name="cleanup_recovery_note">Your phone will ask you to confirm. This frees the space straight away and cannot be undone.</string>
+    <string name="cleanup_picker_delete_note">Shelfie will permanently delete its picker-owned copies now. This cannot be undone.</string>
+    <string name="cleanup_index_only_note">Shelfie will remove these from its index. The original files stay on your device, so this will not free their storage.</string>
+    <string name="cleanup_mixed_legacy_note">Shelfie will permanently delete its picker-owned copies. Other selected files will only be removed from Shelfie and will keep using device storage.</string>
 
-    <string name="cleanup_removed_from_shelfie">Removed from Shelfie</string>
-    <string name="cleanup_removed_needs_android_11">Removed from Shelfie. Deleting the files needs Android 11 or newer.</string>
+    <string name="cleanup_confirmation_unavailable">Android’s delete confirmation could not be opened. Nothing was deleted.</string>
+    <string name="cleanup_delete_failed">Cleanup could not finish. Files that were not deleted were restored; try again.</string>
+    <string name="cleanup_finalize_failed">The files were deleted, but Shelfie could not finish removing their index. They remain hidden and maintenance will retry.</string>
+    <plurals name="cleanup_hidden_retry">
+        <item quantity="one">Cleanup could not finish 1 item. It remains hidden because its file may already be gone, and maintenance will retry.</item>
+        <item quantity="other">Cleanup could not finish %1$d items. They remain hidden because their files may already be gone, and maintenance will retry.</item>
+    </plurals>
+    <plurals name="cleanup_partial_failure">
+        <item quantity="one">Removed %1$d. Could not finish 1 item. %3$d remain hidden for a safe maintenance retry.</item>
+        <item quantity="other">Removed %1$d. Could not finish %2$d items. %3$d remain hidden for a safe maintenance retry.</item>
+    </plurals>
+    <string name="cleanup_restore_failed">Shelfie could not restore the selection yet. Nothing was deleted; maintenance will retry safely.</string>
+    <string name="cleanup_retry">Retry</string>
+    <plurals name="cleanup_picker_deleted">
+        <item quantity="one">Permanently deleted %d picker-owned copy</item>
+        <item quantity="other">Permanently deleted %d picker-owned copies</item>
+    </plurals>
+    <plurals name="cleanup_picker_deleted_media_removed">
+        <item quantity="one">Permanently deleted %1$d picker-owned copy. Removed %2$d other items from Shelfie; their files remain on your device.</item>
+        <item quantity="other">Permanently deleted %1$d picker-owned copies. Removed %2$d other items from Shelfie; their files remain on your device.</item>
+    </plurals>
+    <plurals name="cleanup_removed_index_only">
+        <item quantity="one">Removed %d screenshot from Shelfie. Its file remains on your device, so no file storage was freed.</item>
+        <item quantity="other">Removed %d screenshots from Shelfie. Their files remain on your device, so no file storage was freed.</item>
+    </plurals>
     <plurals name="cleanup_deleted">
-        <item quantity="one">Deleted %d screenshot</item>
-        <item quantity="other">Deleted %d screenshots</item>
+        <item quantity="one">Permanently deleted %d screenshot</item>
+        <item quantity="other">Permanently deleted %d screenshots</item>
     </plurals>
 
 </resources>

@@ -24,7 +24,7 @@ import javax.inject.Singleton
  * `use {}` without exception.
  */
 @Singleton
-class MediaStoreScreenshotSource @Inject constructor(
+open class MediaStoreScreenshotSource @Inject constructor(
     @ApplicationContext private val context: Context,
     private val contentResolver: ContentResolver,
     private val accessChecker: MediaAccessChecker,
@@ -60,7 +60,7 @@ class MediaStoreScreenshotSource @Inject constructor(
      *
      * [limit] of 0 means unbounded.
      */
-    suspend fun queryScreenshotsSince(
+    open suspend fun queryScreenshotsSince(
         sinceDateAddedSeconds: Long,
         limit: Int = 0,
         includeFolders: Set<String> = emptySet(),
@@ -138,7 +138,7 @@ class MediaStoreScreenshotSource @Inject constructor(
      * Every image id currently present, used to prune rows whose file was
      * deleted outside the app.
      */
-    suspend fun queryAllImageIds(): Set<Long> = withContext(Dispatchers.IO) {
+    open suspend fun queryAllImageIds(): Set<Long> = withContext(Dispatchers.IO) {
         if (accessChecker.current() == MediaAccess.DENIED) return@withContext emptySet()
 
         runCatching {
