@@ -36,6 +36,14 @@ class CleanupReportTest {
         assertThat(report.totalReclaimableBytes).isEqualTo(600)
     }
 
+    @Test
+    fun `truncated comparison result is never treated as definitive empty cleanup`() {
+        val report = CleanupReport(comparisonLimitReached = true)
+
+        assertThat(report.isEmpty).isFalse()
+        assertThat(report.totalCandidateCount).isEqualTo(0)
+    }
+
     private fun screenshot(id: Long, sizeBytes: Long) = Screenshot(
         id = id,
         mediaStoreId = id,

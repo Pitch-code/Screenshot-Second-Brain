@@ -1,6 +1,7 @@
 package com.shelfie.core.media
 
 import com.google.common.truth.Truth.assertThat
+import com.shelfie.core.classify.ImageQuality
 import com.shelfie.core.database.entity.ScreenshotEntity
 import org.junit.Test
 
@@ -20,6 +21,59 @@ class DuplicateAnalysisTest {
 
         assertThat(result.components).containsExactly(listOf(1L, 2L, 3L))
         assertThat(result.comparisonLimitReached).isFalse()
+    }
+
+    @Test
+    fun `band search finds distance five across every bit boundary`() {
+        repeat(ULong.SIZE_BITS - ImageQuality.NEAR_DUPLICATE_DISTANCE + 1) { start ->
+            val changedBits = ((1uL shl ImageQuality.NEAR_DUPLICATE_DISTANCE) - 1uL) shl start
+            val result = DuplicateAnalysis.connectedComponents(
+                listOf(
+                    fingerprint(id = 1, hash = "0000000000000000"),
+                    fingerprint(id = 2, hash = changedBits.toString(16).padStart(16, '0')),
+                ),
+            )
+
+            assertThat(result.components)
+                .containsExactly(listOf(1L, 2L))
+        }
+    }
+
+    @Test
+    fun `component output is stable across input permutations`() {
+        val candidates = listOf(
+            fingerprint(id = 4, hash = "ffffffffffffffff"),
+            fingerprint(id = 1, hash = "0000000000000000"),
+            fingerprint(id = 3, hash = "000000000000003f"),
+            fingerprint(id = 2, hash = "000000000000001f"),
+        )
+        val expected = DuplicateAnalysis.connectedComponents(candidates).components
+
+        listOf(
+            candidates.reversed(),
+            listOf(candidates[2], candidates[0], candidates[3], candidates[1]),
+            listOf(candidates[1], candidates[3], candidates[0], candidates[2]),
+        ).forEach { permutation ->
+            assertThat(DuplicateAnalysis.connectedComponents(permutation).components)
+                .isEqualTo(expected)
+        }
+    }
+
+    @Test
+    fun `nonzero partial budget keeps completed near work and reports truncation`() {
+        val result = DuplicateAnalysis.connectedComponents(
+            candidates = listOf(
+                fingerprint(id = 1, hash = "0000000000000000"),
+                fingerprint(id = 2, hash = "0000000000000000"),
+                fingerprint(id = 3, hash = "0000000000000001"),
+                fingerprint(id = 4, hash = "0000000000000003"),
+            ),
+            maxNearComparisons = 2,
+        )
+
+        assertThat(result.components).containsExactly(listOf(1L, 2L, 3L))
+        assertThat(result.comparisonLimitReached).isTrue()
+        assertThat(result.comparisonsPerformed).isEqualTo(2)
     }
 
     @Test
@@ -90,11 +144,61 @@ class DuplicateAnalysisTest {
                 fingerprint(id = 2, hash = "0000000000000000"),
                 fingerprint(id = 3, hash = "0000000000000001"),
             ),
-            maxNearHashComparisons = 0,
+            maxNearComparisons = 0,
         )
 
         assertThat(result.components).containsExactly(listOf(1L, 2L))
         assertThat(result.comparisonLimitReached).isTrue()
+    }
+
+    @Test
+    fun `aspect cluster products consume the shared comparison budget`() {
+        val fingerprints = buildList {
+            var id = 1L
+            // Each hash has ten mutually incompatible aspect clusters. Without
+            // cluster accounting this one hash pair would perform 100 checks.
+            repeat(10) { cluster ->
+                add(
+                    fingerprint(
+                        id = id++,
+                        hash = "0000000000000000",
+                        width = 100 shl cluster,
+                        height = 1_000,
+                    ),
+                )
+            }
+            repeat(10) { cluster ->
+                add(
+                    fingerprint(
+                        id = id++,
+                        hash = "0000000000000001",
+                        width = 100 shl cluster,
+                        height = 1_000,
+                    ),
+                )
+            }
+        }
+
+        val result = DuplicateAnalysis.connectedComponents(
+            candidates = fingerprints,
+            maxNearComparisons = 10,
+        )
+
+        assertThat(result.comparisonLimitReached).isTrue()
+        assertThat(result.comparisonsPerformed).isEqualTo(10)
+    }
+
+    @Test
+    fun `readable member outranks an unreadable higher scoring member`() {
+        val keeper = DuplicateAnalysis.recommendedKeeper(
+            candidates = listOf(
+                entity(id = 1, blur = 500f, width = 2000, height = 3000, size = 9_000),
+                entity(id = 2, blur = 1f, width = 100, height = 100, size = 100),
+            ),
+            readableMemberIds = setOf(2),
+        )
+
+        assertThat(keeper.id).isEqualTo(2)
     }
 
     @Test

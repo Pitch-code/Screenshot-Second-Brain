@@ -17,6 +17,8 @@ internal data class DuplicateMatchResult(
     val components: List<List<Long>>,
     /** True when the conservative identical-dHash fallback omitted more near-hash work. */
     val comparisonLimitReached: Boolean,
+    /** Hash-pair and aspect-cluster comparisons completed before returning. */
+    val comparisonsPerformed: Int,
 )
 
 /**
@@ -25,18 +27,19 @@ internal data class DuplicateMatchResult(
  * Identical dHash rows are connected without a comparison cap. Near hashes use six
  * disjoint bit bands: two 64-bit hashes at Hamming distance five or less must
  * share at least one band, so unrelated hash pairs never need comparing. A
- * deterministic cap still protects pathological libraries where many hashes
- * collide in the same bands. If the cap is reached, identical-dHash components
- * remain available and unexamined near-hash edges are omitted. This can miss a
- * suggestion, but it cannot create an unsafe one.
+ * deterministic shared budget protects pathological libraries where hashes or
+ * aspect clusters collide. The budget counts both each distinct hash pair and
+ * every cross-hash aspect-cluster check. If it is exhausted, identical-dHash
+ * components remain available and unexamined near-hash edges are omitted. This
+ * can miss a suggestion, but it cannot create an unsafe one.
  */
 internal object DuplicateAnalysis {
 
     /** Allows uniform resizing and small crops while rejecting different screen shapes. */
     const val ASPECT_RATIO_RELATIVE_TOLERANCE = 0.05
 
-    /** Maximum distinct near-hash pairs evaluated in one cleanup analysis. */
-    const val MAX_NEAR_HASH_COMPARISONS = 250_000
+    /** Maximum hash-pair plus aspect-cluster checks in one cleanup analysis. */
+    const val MAX_NEAR_COMPARISONS = 250_000
 
     private val bandWidths: IntArray = run {
         val bandCount = ImageQuality.NEAR_DUPLICATE_DISTANCE + 1
@@ -77,9 +80,9 @@ internal object DuplicateAnalysis {
      */
     fun connectedComponents(
         candidates: List<DuplicateFingerprint>,
-        maxNearHashComparisons: Int = MAX_NEAR_HASH_COMPARISONS,
+        maxNearComparisons: Int = MAX_NEAR_COMPARISONS,
     ): DuplicateMatchResult {
-        require(maxNearHashComparisons >= 0) { "Comparison limit must be non-negative" }
+        require(maxNearComparisons >= 0) { "Comparison limit must be non-negative" }
 
         val entries = candidates
             .sortedBy(DuplicateFingerprint::id)
@@ -93,7 +96,13 @@ internal object DuplicateAnalysis {
                     aspectRatio = candidate.width.toDouble() / candidate.height.toDouble(),
                 )
             }
-        if (entries.size < 2) return DuplicateMatchResult(emptyList(), false)
+        if (entries.size < 2) {
+            return DuplicateMatchResult(
+                components = emptyList(),
+                comparisonLimitReached = false,
+                comparisonsPerformed = 0,
+            )
+        }
 
         val unionFind = UnionFind(
             DoubleArray(entries.size) { index -> entries[index].aspectRatio },
@@ -116,7 +125,7 @@ internal object DuplicateAnalysis {
         }
 
         val seenPairs = HashSet<Long>()
-        var comparisons = 0
+        val comparisonBudget = ComparisonBudget(maxNearComparisons)
         var limitReached = false
 
         bucketLoop@ for (hashIndices in candidateBuckets.values) {
@@ -127,11 +136,10 @@ internal object DuplicateAnalysis {
                     val pairKey = pairKey(leftIndex, rightIndex)
                     if (!seenPairs.add(pairKey)) continue
 
-                    if (comparisons >= maxNearHashComparisons) {
+                    if (!comparisonBudget.tryConsume()) {
                         limitReached = true
                         break@bucketLoop
                     }
-                    comparisons++
 
                     val left = hashGroups[leftIndex]
                     val right = hashGroups[rightIndex]
@@ -141,7 +149,16 @@ internal object DuplicateAnalysis {
                         continue
                     }
 
-                    connectCompatibleClusters(left.clusters, right.clusters, unionFind)
+                    if (!connectCompatibleClusters(
+                            first = left.clusters,
+                            second = right.clusters,
+                            unionFind = unionFind,
+                            comparisonBudget = comparisonBudget,
+                        )
+                    ) {
+                        limitReached = true
+                        break@bucketLoop
+                    }
                 }
             }
         }
@@ -156,19 +173,26 @@ internal object DuplicateAnalysis {
         return DuplicateMatchResult(
             components = components,
             comparisonLimitReached = limitReached,
+            comparisonsPerformed = comparisonBudget.consumed,
         )
     }
 
     /**
-     * Picks the safest retained copy: sharpness, pixels, bytes, then age and id.
-     * The final id comparison makes equal-timestamp results stable across queries.
+     * Picks the safest retained copy. A member whose complete bytes were read is
+     * always preferred over an unreadable or only partially read member. Within
+     * the same readability class, sharpness, pixels, bytes, age, and id retain the
+     * original deterministic policy.
      */
-    fun recommendedKeeper(candidates: List<ScreenshotEntity>): ScreenshotEntity {
+    fun recommendedKeeper(
+        candidates: List<ScreenshotEntity>,
+        readableMemberIds: Set<Long> = emptySet(),
+    ): ScreenshotEntity {
         require(candidates.isNotEmpty()) { "A duplicate group must have a member" }
         return candidates.minWith(
-            compareByDescending<ScreenshotEntity> { candidate ->
-                candidate.blurScore?.takeIf { it.isFinite() } ?: Float.NEGATIVE_INFINITY
-            }
+            compareByDescending<ScreenshotEntity> { it.id in readableMemberIds }
+                .thenByDescending { candidate ->
+                    candidate.blurScore?.takeIf { it.isFinite() } ?: Float.NEGATIVE_INFINITY
+                }
                 .thenByDescending(::pixelCount)
                 .thenByDescending { it.sizeBytes.coerceAtLeast(0L) }
                 .thenBy(ScreenshotEntity::dateAdded)
@@ -219,14 +243,17 @@ internal object DuplicateAnalysis {
         first: List<AspectCluster>,
         second: List<AspectCluster>,
         unionFind: UnionFind,
-    ) {
+        comparisonBudget: ComparisonBudget,
+    ): Boolean {
         for (left in first) {
             for (right in second) {
+                if (!comparisonBudget.tryConsume()) return false
                 if (clusterRangesCompatible(left, right)) {
                     unionFind.union(left.representative, right.representative)
                 }
             }
         }
+        return true
     }
 
     private fun clusterRangesCompatible(first: AspectCluster, second: AspectCluster): Boolean =
@@ -273,6 +300,17 @@ internal object DuplicateAnalysis {
         val minimum: Double,
         val maximum: Double,
     )
+
+    private class ComparisonBudget(private val maximum: Int) {
+        var consumed: Int = 0
+            private set
+
+        fun tryConsume(): Boolean {
+            if (consumed >= maximum) return false
+            consumed++
+            return true
+        }
+    }
 
     private class UnionFind(aspectRatios: DoubleArray) {
         private val parent = IntArray(aspectRatios.size) { it }

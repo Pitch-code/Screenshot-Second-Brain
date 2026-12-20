@@ -11,6 +11,7 @@ import com.shelfie.core.database.ShelfieDatabase
 import com.shelfie.core.database.dao.CONFIRMATION_STAGED_AT
 import com.shelfie.core.database.entity.ScreenshotEntity
 import com.shelfie.core.media.CleanupAnalyzer
+import com.shelfie.core.media.ContentDigestResult
 import com.shelfie.core.media.ContentDigestService
 import com.shelfie.core.media.MediaMutationCoordinator
 import com.shelfie.core.media.MediaStoreRequestFactory
@@ -77,7 +78,10 @@ class CleanupRestoreFailureTest {
             mediaMutationCoordinator = MediaMutationCoordinator(),
         )
         viewModel = CleanupViewModel(
-            CleanupAnalyzer(dao, ContentDigestService { null }),
+            CleanupAnalyzer(
+                dao,
+                ContentDigestService { _, _ -> ContentDigestResult.Unavailable() },
+            ),
             deleter,
         )
     }

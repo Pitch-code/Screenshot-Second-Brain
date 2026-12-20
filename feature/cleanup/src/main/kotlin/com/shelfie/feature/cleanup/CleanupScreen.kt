@@ -1,9 +1,10 @@
 package com.shelfie.feature.cleanup
 
-import android.text.format.DateUtils
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -21,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.BlurOn
 import androidx.compose.material.icons.outlined.CleaningServices
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.HistoryToggleOff
 import androidx.compose.material3.Button
@@ -28,28 +31,36 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
@@ -142,14 +153,16 @@ private fun Overview(state: CleanupUiState, onOpen: (CleanupGroup) -> Unit) {
         state.report.olderScreenshots
     val hasMediaStoreItems = cleanupItems.any { it.source == ScreenshotSource.MEDIA_STORE }
     val hasPickerItems = cleanupItems.any { it.source == ScreenshotSource.PICKER }
-    val canStateExactReclaimableBytes = state.canDeleteFiles && !hasPickerItems
+    val canStateExactReclaimableBytes = state.canDeleteFiles &&
+        !hasPickerItems &&
+        !state.report.comparisonLimitReached
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        item {
+        item(key = "cleanup-summary") {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
                     text = ByteFormat.format(state.report.totalReclaimableBytes),
@@ -167,15 +180,17 @@ private fun Overview(state: CleanupUiState, onOpen: (CleanupGroup) -> Unit) {
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Text(
-                    text = pluralStringResource(
-                        R.plurals.cleanup_total_candidate_count,
-                        state.report.totalCandidateCount,
-                        state.report.totalCandidateCount,
-                    ),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                if (!state.report.comparisonLimitReached) {
+                    Text(
+                        text = pluralStringResource(
+                            R.plurals.cleanup_total_candidate_count,
+                            state.report.totalCandidateCount,
+                            state.report.totalCandidateCount,
+                        ),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 if (!state.canDeleteFiles && hasMediaStoreItems) {
                     Text(
                         text = stringResource(R.string.cleanup_no_delete_warning),
@@ -187,25 +202,40 @@ private fun Overview(state: CleanupUiState, onOpen: (CleanupGroup) -> Unit) {
             }
         }
 
-        item {
+        if (state.report.comparisonLimitReached) {
+            item(key = "similar-analysis-limited") {
+                AnalysisWarning(stringResource(R.string.cleanup_similar_analysis_limited))
+            }
+        }
+        if (state.report.verificationLimitReached) {
+            item(key = "exact-verification-limited") {
+                AnalysisWarning(stringResource(R.string.cleanup_exact_verification_limited))
+            }
+        }
+
+        item(key = "duplicates-card") {
             CleanupCard(
                 icon = Icons.Outlined.ContentCopy,
                 title = stringResource(R.string.cleanup_duplicates_title),
-                subtitle = stringResource(
-                    R.string.cleanup_subtitle_format,
-                    pluralStringResource(
-                        R.plurals.cleanup_duplicates_count,
-                        state.report.duplicateCount,
-                        state.report.duplicateCount,
-                    ),
-                    ByteFormat.format(state.report.duplicateBytes),
-                ),
+                subtitle = if (state.report.comparisonLimitReached) {
+                    stringResource(R.string.cleanup_duplicates_partial_results)
+                } else {
+                    stringResource(
+                        R.string.cleanup_subtitle_format,
+                        pluralStringResource(
+                            R.plurals.cleanup_duplicates_count,
+                            state.report.duplicateCount,
+                            state.report.duplicateCount,
+                        ),
+                        ByteFormat.format(state.report.duplicateBytes),
+                    )
+                },
                 detail = stringResource(R.string.cleanup_duplicates_detail),
                 enabled = state.report.duplicateCount > 0,
                 onClick = { onOpen(CleanupGroup.DUPLICATES) },
             )
         }
-        item {
+        item(key = "blurry-card") {
             CleanupCard(
                 icon = Icons.Outlined.BlurOn,
                 title = stringResource(R.string.cleanup_blurry_title),
@@ -223,7 +253,7 @@ private fun Overview(state: CleanupUiState, onOpen: (CleanupGroup) -> Unit) {
                 onClick = { onOpen(CleanupGroup.BLURRY) },
             )
         }
-        item {
+        item(key = "older-card") {
             CleanupCard(
                 icon = Icons.Outlined.HistoryToggleOff,
                 title = stringResource(R.string.cleanup_older_title),
@@ -241,6 +271,23 @@ private fun Overview(state: CleanupUiState, onOpen: (CleanupGroup) -> Unit) {
                 onClick = { onOpen(CleanupGroup.OLDER) },
             )
         }
+    }
+}
+
+@Composable
+private fun AnalysisWarning(message: String) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.errorContainer,
+            contentColor = MaterialTheme.colorScheme.onErrorContainer,
+        ),
+    ) {
+        Text(
+            text = message,
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.padding(12.dp),
+        )
     }
 }
 
@@ -283,7 +330,7 @@ private fun CleanupCard(
                 )
             },
             colors = androidx.compose.material3.ListItemDefaults.colors(
-                containerColor = androidx.compose.ui.graphics.Color.Transparent,
+                containerColor = Color.Transparent,
             ),
         )
     }
@@ -320,10 +367,12 @@ private fun GroupDetail(
         return
     }
 
-    val items = state.itemsFor(group)
+    BackHandler(onBack = onBack)
+    val reviewItems = state.itemsFor(group)
     Column(modifier = Modifier.fillMaxSize()) {
         ReviewHeader(
-            allSelected = items.isNotEmpty() && items.all { it.id in state.selectedIds },
+            allSelected = reviewItems.isNotEmpty() &&
+                reviewItems.all { it.id in state.selectedIds },
             onSelectAll = onSelectAll,
             onClear = onClear,
             onBack = onBack,
@@ -336,7 +385,7 @@ private fun GroupDetail(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            items(items = items, key = { it.id }) { screenshot ->
+            items(items = reviewItems, key = { it.id }) { screenshot ->
                 SelectableThumbnail(
                     model = screenshot.displayUri,
                     selected = screenshot.id in state.selectedIds,
@@ -346,7 +395,7 @@ private fun GroupDetail(
         }
 
         DeletionFooter(
-            items = items,
+            items = reviewItems,
             state = state,
             onDelete = onDelete,
             onBack = onBack,
@@ -354,7 +403,68 @@ private fun GroupDetail(
     }
 }
 
-/** Every duplicate component stays together so the keeper decision has context. */
+/** A single lazy-list row in grouped duplicate review. */
+internal sealed interface DuplicateReviewListItem {
+    val stableKey: String
+
+    data class Header(
+        val groupId: Long,
+        val kind: DuplicateKind,
+    ) : DuplicateReviewListItem {
+        override val stableKey: String = "duplicate-header-$groupId"
+    }
+
+    data class Member(
+        val groupId: Long,
+        val screenshot: Screenshot,
+        val isKeeper: Boolean,
+        val position: Int,
+        val memberCount: Int,
+    ) : DuplicateReviewListItem {
+        override val stableKey: String = "duplicate-member-$groupId-${screenshot.id}"
+    }
+}
+
+/** Flattens every group header and member into independently lazy-composed rows. */
+internal fun flattenDuplicateReviewGroups(
+    groups: List<DuplicateGroup>,
+): List<DuplicateReviewListItem> = buildList {
+    groups.forEach { group ->
+        add(DuplicateReviewListItem.Header(group.id, group.kind))
+        val orderedMembers = group.allMembers.sortedWith(
+            compareBy<Screenshot> { it.id != group.keep.id }
+                .thenBy { it.dateAdded }
+                .thenBy { it.id },
+        )
+        orderedMembers.forEachIndexed { index, screenshot ->
+            add(
+                DuplicateReviewListItem.Member(
+                    groupId = group.id,
+                    screenshot = screenshot,
+                    isKeeper = screenshot.id == group.keep.id,
+                    position = index + 1,
+                    memberCount = orderedMembers.size,
+                ),
+            )
+        }
+    }
+}
+
+/** Stable data needed to keep a preview independent from lazy-row composition. */
+internal data class DuplicatePreviewIdentity(
+    val screenshotId: Long,
+    val displayName: String,
+    val model: String,
+)
+
+internal fun Screenshot.toDuplicatePreviewIdentity(): DuplicatePreviewIdentity =
+    DuplicatePreviewIdentity(
+        screenshotId = id,
+        displayName = displayName,
+        model = displayUri,
+    )
+
+/** Every duplicate header and member is a separate keyed LazyColumn item. */
 @Composable
 private fun DuplicateGroupDetail(
     state: CleanupUiState,
@@ -367,6 +477,10 @@ private fun DuplicateGroupDetail(
 ) {
     val groups = state.report.duplicateGroups
     val removable = groups.flatMap { it.removable }
+    val reviewItems = remember(groups) { flattenDuplicateReviewGroups(groups) }
+    var preview by remember { mutableStateOf<DuplicatePreviewIdentity?>(null) }
+
+    BackHandler(enabled = preview == null, onBack = onBack)
 
     Column(modifier = Modifier.fillMaxSize()) {
         ReviewHeader(
@@ -380,15 +494,41 @@ private fun DuplicateGroupDetail(
         LazyColumn(
             modifier = Modifier.weight(1f),
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            groups.forEach { duplicateGroup ->
-                item(key = duplicateGroup.id) {
-                    DuplicateReviewGroup(
-                        group = duplicateGroup,
-                        selectedIds = state.selectedIds,
-                        onToggle = onToggle,
-                        onKeep = onKeep,
+            if (state.report.comparisonLimitReached) {
+                item(key = "duplicate-similar-analysis-limited") {
+                    AnalysisWarning(stringResource(R.string.cleanup_similar_analysis_limited))
+                }
+            }
+            if (state.report.verificationLimitReached) {
+                item(key = "duplicate-exact-verification-limited") {
+                    AnalysisWarning(stringResource(R.string.cleanup_exact_verification_limited))
+                }
+            }
+            items(
+                count = reviewItems.size,
+                key = { index -> reviewItems[index].stableKey },
+                contentType = { index ->
+                    when (reviewItems[index]) {
+                        is DuplicateReviewListItem.Header -> "duplicate-header"
+                        is DuplicateReviewListItem.Member -> "duplicate-member"
+                    }
+                },
+            ) { index ->
+                when (val item = reviewItems[index]) {
+                    is DuplicateReviewListItem.Header -> DuplicateGroupHeader(item.kind)
+                    is DuplicateReviewListItem.Member -> DuplicateMemberRow(
+                        screenshot = item.screenshot,
+                        isKeeper = item.isKeeper,
+                        selected = item.screenshot.id in state.selectedIds,
+                        position = item.position,
+                        memberCount = item.memberCount,
+                        onPreview = {
+                            preview = item.screenshot.toDuplicatePreviewIdentity()
+                        },
+                        onToggle = { onToggle(item.screenshot.id) },
+                        onKeep = { onKeep(item.groupId, item.screenshot.id) },
                     )
                 }
             }
@@ -399,6 +539,13 @@ private fun DuplicateGroupDetail(
             state = state,
             onDelete = onDelete,
             onBack = onBack,
+        )
+    }
+
+    preview?.let { identity ->
+        DuplicateImagePreview(
+            preview = identity,
+            onDismiss = { preview = null },
         )
     }
 }
@@ -429,63 +576,39 @@ private fun ReviewHeader(
 }
 
 @Composable
-private fun DuplicateReviewGroup(
-    group: DuplicateGroup,
-    selectedIds: Set<Long>,
-    onToggle: (Long) -> Unit,
-    onKeep: (groupId: Long, memberId: Long) -> Unit,
-) {
-    val orderedMembers = group.allMembers.sortedWith(
-        compareBy<Screenshot> { it.id != group.keep.id }
-            .thenBy { it.dateAdded }
-            .thenBy { it.id },
-    )
-
+private fun DuplicateGroupHeader(kind: DuplicateKind) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
         ),
     ) {
-        Column {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Text(
-                    text = stringResource(
-                        if (group.kind == DuplicateKind.EXACT) {
-                            R.string.cleanup_exact_copies
-                        } else {
-                            R.string.cleanup_similar_screenshots
-                        },
-                    ),
-                    style = MaterialTheme.typography.titleMedium,
-                )
-                Text(
-                    text = stringResource(
-                        if (group.kind == DuplicateKind.EXACT) {
-                            R.string.cleanup_exact_copies_detail
-                        } else {
-                            R.string.cleanup_similar_screenshots_detail
-                        },
-                    ),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-
-            orderedMembers.forEachIndexed { index, screenshot ->
-                if (index > 0) HorizontalDivider()
-                DuplicateMemberRow(
-                    screenshot = screenshot,
-                    isKeeper = screenshot.id == group.keep.id,
-                    selected = screenshot.id in selectedIds,
-                    onToggle = { onToggle(screenshot.id) },
-                    onKeep = { onKeep(group.id, screenshot.id) },
-                )
-            }
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = stringResource(
+                    if (kind == DuplicateKind.EXACT) {
+                        R.string.cleanup_exact_copies
+                    } else {
+                        R.string.cleanup_similar_screenshots
+                    },
+                ),
+                style = MaterialTheme.typography.titleMedium,
+            )
+            Text(
+                text = stringResource(
+                    if (kind == DuplicateKind.EXACT) {
+                        R.string.cleanup_exact_copies_detail
+                    } else {
+                        R.string.cleanup_similar_screenshots_detail
+                    },
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }
@@ -495,35 +618,82 @@ private fun DuplicateMemberRow(
     screenshot: Screenshot,
     isKeeper: Boolean,
     selected: Boolean,
+    position: Int,
+    memberCount: Int,
+    onPreview: () -> Unit,
     onToggle: () -> Unit,
     onKeep: () -> Unit,
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        AsyncImage(
-            model = screenshot.displayUri,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.size(width = 72.dp, height = 96.dp),
-        )
+    val displayName = screenshot.displayName.ifBlank {
+        stringResource(R.string.cleanup_unnamed_screenshot)
+    }
+    val identity = stringResource(
+        R.string.cleanup_duplicate_member_identity,
+        displayName,
+        position,
+        memberCount,
+    )
+    val previewDescription = stringResource(
+        R.string.cleanup_preview_thumbnail_description,
+        identity,
+    )
+    val previewAction = stringResource(R.string.cleanup_preview_action, identity)
+    val selectionDescription = stringResource(
+        R.string.cleanup_select_named_for_deletion,
+        identity,
+    )
+    val keepDescription = stringResource(R.string.cleanup_keep_named, identity)
 
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.medium,
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        ),
+    ) {
         Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            ScreenshotMetadata(screenshot)
-            if (isKeeper) {
-                Text(
-                    text = stringResource(R.string.cleanup_currently_kept),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary,
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                AsyncImage(
+                    model = screenshot.displayUri,
+                    contentDescription = previewDescription,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .size(width = 80.dp, height = 104.dp)
+                        .clickable(
+                            onClickLabel = previewAction,
+                            onClick = onPreview,
+                        ),
                 )
-            } else {
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = displayName,
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    ScreenshotMetadata(screenshot)
+                    if (isKeeper) {
+                        Text(
+                            text = stringResource(R.string.cleanup_currently_kept),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+            }
+
+            if (!isKeeper) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -531,15 +701,25 @@ private fun DuplicateMemberRow(
                     Checkbox(
                         checked = selected,
                         onCheckedChange = { onToggle() },
+                        modifier = Modifier.semantics {
+                            contentDescription = selectionDescription
+                        },
                     )
                     Text(
                         text = stringResource(R.string.cleanup_select_for_deletion),
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MaterialTheme.typography.bodyMedium,
                         modifier = Modifier.weight(1f),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                     )
-                    TextButton(onClick = onKeep) {
-                        Text(stringResource(R.string.cleanup_keep_this))
-                    }
+                }
+                TextButton(
+                    onClick = onKeep,
+                    modifier = Modifier
+                        .align(Alignment.End)
+                        .semantics { contentDescription = keepDescription },
+                ) {
+                    Text(stringResource(R.string.cleanup_keep_this))
                 }
             }
         }
@@ -548,7 +728,6 @@ private fun DuplicateMemberRow(
 
 @Composable
 private fun ScreenshotMetadata(screenshot: Screenshot) {
-    val context = LocalContext.current
     val details = buildList {
         if (screenshot.width > 0 && screenshot.height > 0) {
             add(
@@ -560,19 +739,6 @@ private fun ScreenshotMetadata(screenshot: Screenshot) {
             )
         }
         if (screenshot.sizeBytes > 0) add(ByteFormat.format(screenshot.sizeBytes))
-        if (screenshot.dateAdded > 0) {
-            val milliseconds = screenshot.dateAdded
-                .coerceAtMost(Long.MAX_VALUE / 1_000L) * 1_000L
-            add(
-                DateUtils.formatDateTime(
-                    context,
-                    milliseconds,
-                    DateUtils.FORMAT_SHOW_DATE or
-                        DateUtils.FORMAT_ABBREV_MONTH or
-                        DateUtils.FORMAT_SHOW_YEAR,
-                ),
-            )
-        }
     }
 
     if (details.isNotEmpty()) {
@@ -580,7 +746,77 @@ private fun ScreenshotMetadata(screenshot: Screenshot) {
             text = details.joinToString(" · "),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
+    }
+}
+
+@Composable
+private fun DuplicateImagePreview(
+    preview: DuplicatePreviewIdentity,
+    onDismiss: () -> Unit,
+) {
+    val displayName = preview.displayName.ifBlank {
+        stringResource(R.string.cleanup_unnamed_screenshot)
+    }
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            dismissOnBackPress = true,
+            dismissOnClickOutside = true,
+            usePlatformDefaultWidth = false,
+        ),
+    ) {
+        BackHandler(onBack = onDismiss)
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = Color.Black,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .safeDrawingPadding(),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = displayName,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Color.White,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    IconButton(onClick = onDismiss) {
+                        Icon(
+                            imageVector = Icons.Outlined.Close,
+                            contentDescription = stringResource(
+                                R.string.cleanup_close_preview_named,
+                                displayName,
+                            ),
+                            tint = Color.White,
+                        )
+                    }
+                }
+                AsyncImage(
+                    model = preview.model,
+                    contentDescription = stringResource(
+                        R.string.cleanup_full_size_preview_description,
+                        displayName,
+                    ),
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .padding(8.dp),
+                )
+            }
+        }
     }
 }
 
