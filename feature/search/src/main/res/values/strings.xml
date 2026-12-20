@@ -2,7 +2,19 @@
 <resources>
 
     <string name="search_placeholder">Search inside your screenshots</string>
-    <string name="search_clear">Clear search</string>
+    <string name="search_clear">Clear search text</string>
+    <string name="search_filters_show">Show search filters</string>
+    <string name="search_filters_hide">Hide search filters</string>
+    <string name="search_scope">Search scope</string>
+    <string name="search_scope_remove">Remove search scope</string>
+    <string name="search_date_7_days">Past 7 days</string>
+    <string name="search_date_30_days">Past 30 days</string>
+    <string name="search_date_year">Past year</string>
+    <string name="search_has_link">Links</string>
+    <string name="search_has_amount">Amounts</string>
+    <string name="search_has_code">Codes</string>
+    <string name="search_clear_filters">Clear filters</string>
+    <string name="search_clear_all">Clear all</string>
 
     <!-- The idle empty state is gone: the folders header and its create action are
          always shown now, which is more use to someone with an empty library than a
@@ -13,7 +25,15 @@
     <string name="find_new_folder">New folder</string>
     <string name="find_no_folders">No folders yet. Create one, then hold a screenshot to move it in.</string>
     <string name="find_section_categories">Sorted automatically</string>
-    <string name="find_section_apps">Search by app</string>
+    <string name="find_section_text_shortcuts">Text shortcuts</string>
+    <string name="find_text_shortcut_whatsapp" translatable="false">WhatsApp</string>
+    <string name="find_text_shortcut_instagram" translatable="false">Instagram</string>
+    <string name="find_text_shortcut_facebook" translatable="false">Facebook</string>
+    <string name="find_text_shortcut_reddit" translatable="false">Reddit</string>
+    <string name="find_text_shortcut_telegram" translatable="false">Telegram</string>
+    <string name="find_text_shortcut_snapchat" translatable="false">Snapchat</string>
+    <string name="find_text_shortcut_youtube" translatable="false">YouTube</string>
+    <string name="find_text_shortcut_x_twitter" translatable="false">X / Twitter</string>
     <string name="find_back">Back to all folders</string>
     <string name="find_folder_empty_title">Nothing in here yet</string>
     <string name="find_folder_empty_body">Open a screenshot and tap Change to move it into this folder.</string>
@@ -60,6 +80,7 @@
     <string name="find_folder_restore_failed">Nothing was deleted, but Shelfie could not restore the staged rows yet. The folders stay selected for retry.</string>
 
     <string name="search_no_results_title">No matches for \"%1$s\"</string>
+    <string name="search_filtered_no_results_title">No screenshots match these filters</string>
     <string name="search_no_results_body">Older screenshots finish indexing while your phone is idle and charging, so try again later if it was a while ago.</string>
 
 </resources>

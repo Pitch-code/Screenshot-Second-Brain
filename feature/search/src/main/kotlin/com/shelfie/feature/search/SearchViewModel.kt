@@ -15,6 +15,8 @@ import com.shelfie.core.media.ScreenshotSelection
 import com.shelfie.core.model.Folder
 import com.shelfie.core.model.FolderIcon
 import com.shelfie.core.model.Screenshot
+import com.shelfie.core.model.SearchDateRange
+import com.shelfie.core.model.SearchSpec
 import com.shelfie.core.model.ShelfFilter
 import com.shelfie.core.model.ShelfSortOrder
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -66,19 +68,37 @@ class SearchViewModel @Inject constructor(
     val query: StateFlow<String> = _query
 
     private val selectedFilter = MutableStateFlow<ShelfFilter?>(null)
+    val scope: StateFlow<ShelfFilter?> = selectedFilter
+
+    private val _searchFilters = MutableStateFlow(SearchFilterState())
+    val searchFilters: StateFlow<SearchFilterState> = _searchFilters
 
     /**
      * Search results.
      *
-     * Debounced by 200ms so typing does not fire a query per keystroke, and
-     * `flatMapLatest` cancels the previous query the moment a newer one arrives.
+     * Text, scope, date, and entity controls enter one combined stream. The complete
+     * spec is debounced by 200ms, and `flatMapLatest` cancels the previous paging
+     * query whenever any part changes.
      */
     @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
-    val results: Flow<PagingData<Screenshot>> = _query
+    val results: Flow<PagingData<Screenshot>> = combine(
+        _query,
+        selectedFilter,
+        _searchFilters,
+    ) { rawText, scope, filters ->
+        SearchSpec(
+            rawText = rawText,
+            scope = scope,
+            dateRange = filters.dateRange,
+            hasLink = filters.hasLink,
+            hasAmount = filters.hasAmount,
+            hasCode = filters.hasCode,
+        )
+    }
         .debounce(DEBOUNCE_MILLIS)
         .distinctUntilChanged()
-        .flatMapLatest { raw ->
-            repository.search(raw) ?: flowOf(PagingData.empty())
+        .flatMapLatest { spec ->
+            repository.search(spec) ?: flowOf(PagingData.empty())
         }
         .cachedIn(viewModelScope)
 
@@ -102,7 +122,8 @@ class SearchViewModel @Inject constructor(
         repository.observeFolderCounts(),
         repository.observeCategoryCounts(),
         selectedFilter,
-    ) { folders, categories, filter ->
+        _searchFilters,
+    ) { folders, categories, filter, searchFilters ->
         FindUiState(
             folders = folders.map { entry ->
                 ShelfChip(
@@ -124,6 +145,7 @@ class SearchViewModel @Inject constructor(
                     )
                 },
             selectedFilter = filter,
+            searchFilters = searchFilters,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -141,19 +163,47 @@ class SearchViewModel @Inject constructor(
 
     fun onQueryChange(value: String) {
         _query.value = value
-        // Typing is a different intent from browsing, so a query clears the
-        // folder view rather than filtering within it — which would silently
-        // hide matches that live elsewhere.
-        if (value.isNotBlank()) selectedFilter.value = null
     }
 
+    /** Clears only typed text; scope and structured filters remain intentional. */
     fun onClear() {
         _query.value = ""
     }
 
     fun onFilterSelected(filter: ShelfFilter?) {
         selectedFilter.value = filter
-        if (filter != null) _query.value = ""
+    }
+
+    fun onDateRangeSelected(range: SearchDateRange) {
+        _searchFilters.update { current ->
+            current.copy(
+                dateRange = if (current.dateRange == range) SearchDateRange.ANY else range,
+            )
+        }
+    }
+
+    fun onHasLinkChanged(selected: Boolean) {
+        _searchFilters.update { it.copy(hasLink = selected) }
+    }
+
+    fun onHasAmountChanged(selected: Boolean) {
+        _searchFilters.update { it.copy(hasAmount = selected) }
+    }
+
+    fun onHasCodeChanged(selected: Boolean) {
+        _searchFilters.update { it.copy(hasCode = selected) }
+    }
+
+    /** Clears date/entity filters but keeps text and scope. */
+    fun onClearFilters() {
+        _searchFilters.value = SearchFilterState()
+    }
+
+    /** Explicitly returns Find to its unscoped, unfiltered browse state. */
+    fun onClearAll() {
+        _query.value = ""
+        selectedFilter.value = null
+        _searchFilters.value = SearchFilterState()
     }
 
     // ---- Folder selection -------------------------------------------------------
@@ -602,8 +652,19 @@ class SearchViewModel @Inject constructor(
     }
 }
 
+data class SearchFilterState(
+    val dateRange: SearchDateRange = SearchDateRange.ANY,
+    val hasLink: Boolean = false,
+    val hasAmount: Boolean = false,
+    val hasCode: Boolean = false,
+) {
+    val isActive: Boolean
+        get() = dateRange != SearchDateRange.ANY || hasLink || hasAmount || hasCode
+}
+
 data class FindUiState(
     val folders: List<ShelfChip> = emptyList(),
     val categories: List<ShelfChip> = emptyList(),
     val selectedFilter: ShelfFilter? = null,
+    val searchFilters: SearchFilterState = SearchFilterState(),
 )

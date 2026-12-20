@@ -27,7 +27,9 @@ import com.shelfie.core.media.PermanentDeletionOutcome
 import com.shelfie.core.media.RuleMutationCoordinator
 import com.shelfie.core.media.ScreenshotDeleter
 import com.shelfie.core.media.ScreenshotRepository
+import com.shelfie.core.model.SearchDateRange
 import com.shelfie.core.model.ScreenshotSource
+import com.shelfie.core.model.ShelfFilter
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -131,6 +133,57 @@ class FolderDeletionFailureTest {
         dataStoreScope.cancel()
         database.close()
         Dispatchers.resetMain()
+    }
+
+    @Test
+    fun `typing keeps the selected folder as search scope`() {
+        val selectedScope = ShelfFilter.InFolder(folderId)
+
+        viewModel.onFilterSelected(selectedScope)
+        viewModel.onQueryChange("invoice")
+
+        assertThat(viewModel.scope.value).isEqualTo(selectedScope)
+        assertThat(viewModel.query.value).isEqualTo("invoice")
+    }
+
+    @Test
+    fun `clear text filters and clear all have distinct state boundaries`() {
+        val selectedScope = ShelfFilter.InFolder(folderId)
+        viewModel.onFilterSelected(selectedScope)
+        viewModel.onQueryChange("invoice")
+        viewModel.onDateRangeSelected(SearchDateRange.LAST_30_DAYS)
+        viewModel.onHasLinkChanged(true)
+
+        viewModel.onClear()
+
+        assertThat(viewModel.query.value).isEmpty()
+        assertThat(viewModel.scope.value).isEqualTo(selectedScope)
+        assertThat(viewModel.searchFilters.value.dateRange)
+            .isEqualTo(SearchDateRange.LAST_30_DAYS)
+        assertThat(viewModel.searchFilters.value.hasLink).isTrue()
+
+        viewModel.onClearFilters()
+
+        assertThat(viewModel.scope.value).isEqualTo(selectedScope)
+        assertThat(viewModel.searchFilters.value.isActive).isFalse()
+
+        viewModel.onQueryChange("again")
+        viewModel.onHasCodeChanged(true)
+        viewModel.onClearAll()
+
+        assertThat(viewModel.query.value).isEmpty()
+        assertThat(viewModel.scope.value).isNull()
+        assertThat(viewModel.searchFilters.value).isEqualTo(SearchFilterState())
+    }
+
+    @Test
+    fun `selecting an active date chip returns date range to any`() {
+        viewModel.onDateRangeSelected(SearchDateRange.LAST_7_DAYS)
+        assertThat(viewModel.searchFilters.value.dateRange)
+            .isEqualTo(SearchDateRange.LAST_7_DAYS)
+
+        viewModel.onDateRangeSelected(SearchDateRange.LAST_7_DAYS)
+        assertThat(viewModel.searchFilters.value.dateRange).isEqualTo(SearchDateRange.ANY)
     }
 
     @Test

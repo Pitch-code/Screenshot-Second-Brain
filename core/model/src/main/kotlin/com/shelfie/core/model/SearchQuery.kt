@@ -45,11 +45,31 @@ object SearchQuery {
     }
 
     /**
+     * A contiguous FTS phrase made only from normalised tokens.
+     *
+     * The returned expression is still a value, not SQL. Database callers bind it
+     * to a `MATCH ?` parameter.
+     */
+    fun toExactPhraseMatch(raw: String): String? = tokenize(raw)
+        .takeIf { it.isNotEmpty() }
+        ?.joinToString(separator = " ", prefix = "\"", postfix = "\"")
+
+    /** Every token must match a word prefix, in any order. */
+    fun toAllTermsPrefixMatch(raw: String): String? = tokenize(raw)
+        .takeIf { it.isNotEmpty() }
+        ?.joinToString(separator = " ") { token -> "$token*" }
+
+    /** At least one token must match a word prefix. */
+    fun toAnyTermPrefixMatch(raw: String): String? = tokenize(raw)
+        .takeIf { it.isNotEmpty() }
+        ?.joinToString(separator = " OR ") { token -> "$token*" }
+
+    /**
      * Ranges in [text] that matched [raw], for highlighting in results.
      *
-     * Prefix semantics mirror [toFtsMatch]: every token matches at a word start,
-     * which is what FTS actually did, so the highlight reflects the real reason
-     * the row was returned.
+     * Prefix semantics mirror [toAllTermsPrefixMatch]: every token matches at a
+     * word start, which is what ranked search does, so the highlight reflects the
+     * real reason the row was returned.
      *
      * Returned ranges are sorted and non-overlapping.
      */
