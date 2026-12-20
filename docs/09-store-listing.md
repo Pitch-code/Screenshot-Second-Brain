@@ -59,6 +59,7 @@ WHAT IT DOES
 • Sorts automatically into Payments, OTP codes, Tickets, Wi-Fi, Recipes, Documents,
   Places and more
 • Make your own folders and move anything into them
+• Back up folders, rules, notes and manual organization without screenshot or OCR bytes
 • Copy a code, an amount or a password straight from the shelf
 • Cleanup finds duplicates, blurry captures and old clutter
 • Home screen widget for your most recent screenshots

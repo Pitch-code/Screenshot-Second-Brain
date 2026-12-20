@@ -1,5 +1,6 @@
 package com.shelfie.core.media
 
+import com.shelfie.core.media.backup.OrganizationRestoreRecovery
 import com.shelfie.core.database.entity.ScreenshotEntity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
@@ -22,6 +23,7 @@ class IndexCoordinator @Inject constructor(
     private val repository: ScreenshotRepository,
     private val indexer: ScreenshotIndexer,
     private val quota: IndexingQuota,
+    private val organizationRestoreRecovery: OrganizationRestoreRecovery,
 ) {
     private val mutex = Mutex()
 
@@ -33,6 +35,7 @@ class IndexCoordinator @Inject constructor(
             val candidates = try {
                 // Complete the durable DataStore-to-Room hand-off before selection,
                 // so rows requeued by recovery are eligible in this same pass.
+                organizationRestoreRecovery.recoverPendingRestoreOrThrow()
                 repository.recoverPendingRuleMutation()
                 repository.nextPending(limit)
             } catch (error: CancellationException) {
@@ -61,6 +64,7 @@ class IndexCoordinator @Inject constructor(
     suspend fun prepareAndIndexCandidates(
         prepare: suspend () -> List<ScreenshotEntity>,
     ): IndexBatchResult = mutex.withLock {
+        organizationRestoreRecovery.recoverPendingRestoreOrThrow()
         repository.recoverPendingRuleMutation()
         processLocked(prepare())
     }

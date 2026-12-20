@@ -11,6 +11,8 @@ import com.shelfie.core.media.PickerFileDeletionBoundary
 import com.shelfie.core.media.PickerOriginalStore
 import com.shelfie.core.media.ReminderWorkOperations
 import com.shelfie.core.media.ThumbnailPickerFileDeletionBoundary
+import com.shelfie.core.media.backup.OrganizationBackupManager
+import com.shelfie.core.media.backup.OrganizationRestoreRecovery
 import com.shelfie.core.ocr.ThumbnailStore
 import dagger.Module
 import dagger.Provides
@@ -44,6 +46,12 @@ object MediaModule {
     fun provideReminderWorkOperations(
         operations: AndroidReminderWorkOperations,
     ): ReminderWorkOperations = operations
+
+    @Provides
+    @Singleton
+    fun provideOrganizationRestoreRecovery(
+        manager: OrganizationBackupManager,
+    ): OrganizationRestoreRecovery = manager
 
     @Provides
     @Singleton

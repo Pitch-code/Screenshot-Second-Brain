@@ -12,13 +12,13 @@
     <string name="detail_no_text">No text was recognised in this screenshot.</string>
 
     <string name="detail_note_heading">Local note</string>
-    <string name="detail_note_explanation">Stored locally and included only when you choose Export my data. Shelfie does not use the network.</string>
+    <string name="detail_note_explanation">Stored locally and included only when you choose Export my data or Back up organization. Shelfie does not use the network.</string>
     <string name="detail_note_label">Note</string>
     <string name="detail_note_character_count">%1$d of %2$d characters</string>
     <string name="detail_note_save">Save</string>
     <string name="detail_note_saving">Saving…</string>
     <string name="detail_note_clear">Clear</string>
-    <string name="detail_note_saved">Note saved locally. It will be included if you export your data.</string>
+    <string name="detail_note_saved">Note saved locally. It will be included if you export data or back up organization.</string>
     <string name="detail_note_cleared">Note cleared.</string>
     <string name="detail_note_save_failed">The note could not be saved. Try again.</string>
 

@@ -22,6 +22,18 @@ data class StoredRule(
     val enabled: Boolean = true,
 )
 
+data class RuleRestoreImport(
+    val keyword: String,
+    val category: ScreenshotCategory,
+    val enabled: Boolean,
+)
+
+data class RuleRestoreMergeResult(
+    val created: Int,
+    val reused: Int,
+    val conflicts: Int,
+)
+
 enum class RuleMutationOperation {
     REPOINT,
 }
@@ -241,6 +253,62 @@ class UserRuleStore @Inject constructor(
     // delete, not a toggle. [StoredRule.enabled] stays in the model and the codec
     // regardless — it is part of the persisted format, so dropping it would mean a
     // migration for a field that costs nothing to keep round-tripping.
+
+    /**
+     * Idempotently appends validated imported rules after all destination rules.
+     * Existing order and ids win; entitlement and every non-rule preference are untouched.
+     */
+    suspend fun mergeForRestore(imports: List<RuleRestoreImport>): RuleRestoreMergeResult {
+        var result = RuleRestoreMergeResult(created = 0, reused = 0, conflicts = 0)
+        dataStore.edit { prefs ->
+            check(prefs[KEY_PENDING_MUTATION].isNullOrEmpty()) {
+                "Pending rule mutation must be reconciled before restore"
+            }
+            val decoded = RuleCodec.decodeAll(prefs[KEY_RULES].orEmpty())
+            val merged = normalizedRules(decoded).toMutableList()
+            val upgradeNextId = nextIdAfter(decoded.maxOfOrNull { it.id } ?: 0L)
+            var nextId = maxOf(
+                prefs[KEY_NEXT_RULE_ID] ?: upgradeNextId,
+                upgradeNextId,
+                FIRST_RULE_ID,
+            )
+            var created = 0
+            var reused = 0
+            var conflicts = 0
+
+            imports.forEach { imported ->
+                val normalized = UserRuleKeyword.normalizeIfValid(imported.keyword)
+                if (normalized == null) {
+                    conflicts++
+                    return@forEach
+                }
+                val equivalent = merged.filter {
+                    UserRuleKeyword.areEquivalent(it.keyword, normalized)
+                }
+                when {
+                    equivalent.isEmpty() -> {
+                        check(nextId < Long.MAX_VALUE) { "User rule id space exhausted" }
+                        merged += StoredRule(
+                            id = nextId++,
+                            keyword = normalized,
+                            category = imported.category,
+                            enabled = imported.enabled,
+                        )
+                        created++
+                    }
+                    equivalent.size == 1 &&
+                        equivalent.single().category == imported.category &&
+                        equivalent.single().enabled == imported.enabled -> reused++
+                    else -> conflicts++
+                }
+            }
+
+            prefs[KEY_RULES] = RuleCodec.encodeAll(merged)
+            prefs[KEY_NEXT_RULE_ID] = nextId
+            result = RuleRestoreMergeResult(created, reused, conflicts)
+        }
+        return result
+    }
 
     suspend fun current(): List<StoredRule> = rules.first()
 

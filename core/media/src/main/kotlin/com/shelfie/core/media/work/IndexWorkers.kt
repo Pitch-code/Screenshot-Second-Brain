@@ -12,6 +12,7 @@ import com.shelfie.core.media.IndexScheduler
 import com.shelfie.core.media.IndexTierPolicy
 import com.shelfie.core.media.ReconcileReport
 import com.shelfie.core.media.ScreenshotRepository
+import com.shelfie.core.media.backup.OrganizationBackupManager
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import kotlinx.coroutines.CancellationException
@@ -33,6 +34,7 @@ class IndexWorker @AssistedInject constructor(
     private val coordinator: IndexCoordinator,
     private val classificationRefresher: ClassificationRefresher,
     private val scheduler: IndexScheduler,
+    private val organizationBackupManager: OrganizationBackupManager,
 ) : CoroutineWorker(context, params) {
 
     override suspend fun doWork(): Result {
@@ -41,6 +43,7 @@ class IndexWorker @AssistedInject constructor(
         try {
             // Heal a DataStore edit interrupted before/after its Room repair before
             // either stored-text refresh or OCR can commit new ownership.
+            organizationBackupManager.recoverPendingRestoreOrThrow()
             repository.recoverPendingRuleMutation()
             repository.discoverAll()
         } catch (error: CancellationException) {

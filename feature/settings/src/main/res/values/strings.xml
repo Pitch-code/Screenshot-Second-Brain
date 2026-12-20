@@ -153,6 +153,25 @@
 
 
     <!-- Data -->
+    <!-- Organization-only portability. Screenshots, OCR and entitlement never enter this file. -->
+    <string name="settings_backup_title">Back up organization</string>
+    <string name="settings_backup_detail">Saves folders, sorting rules, notes, Keep choices, categories you chose, and one-way screenshot fingerprints. It excludes image bytes, recognised text, detected values, purchases, reminders, usage and diagnostics. The file is not encrypted; choose a trusted location, which may be a cloud provider.</string>
+    <string name="settings_backup_cta">Back up</string>
+    <string name="settings_backup_filename">Shelfie-organization.shelfie.json</string>
+    <string name="settings_backup_saved">Backup saved: %1$d folders, %2$d rules and %3$d organized screenshots. %4$d items were skipped because their exact bytes could not be verified.</string>
+    <string name="settings_restore_org_title">Restore organization</string>
+    <string name="settings_restore_org_detail">Safely merges a Shelfie organization backup. Existing notes, folders and manual choices win conflicts. Missing or duplicate screenshots stay unchanged.</string>
+    <string name="settings_restore_org_cta">Choose file</string>
+    <string name="settings_restore_org_preview_title">Merge this organization backup?</string>
+    <string name="settings_restore_org_preview_body">Nothing has changed yet. Matched screenshots: %1$d. Not found: %2$d. Ambiguous duplicates: %3$d. Folder definitions: %4$d. Sorting rules: %5$d.</string>
+    <string name="settings_restore_org_confirm">Merge</string>
+    <string name="settings_restore_org_cancel">Cancel</string>
+    <string name="settings_restore_org_done">Updated %1$d screenshots, created %2$d folders and added %3$d rules. Preserved %4$d destination conflicts. %5$d items were unmatched or ambiguous.</string>
+    <string name="settings_backup_failed">Shelfie could not read or write that organization backup.</string>
+    <string name="settings_backup_too_large">That backup is larger than Shelfie’s 16 MB safety limit.</string>
+    <string name="settings_backup_invalid">That file is not a supported Shelfie organization backup.</string>
+    <string name="settings_backup_rule_pending">Finish the current sorting-rule change, then retry the restore.</string>
+
     <string name="settings_export_title">Export my data</string>
     <string name="settings_export_detail">Saves recognised text, categories, key values, and your local notes as a text file.</string>
     <string name="settings_export_cta">Export</string>
@@ -162,7 +181,7 @@
 
     <string name="settings_privacy_title">Privacy policy</string>
     <!-- Privacy promise plus the explicit user-directed Share/Export exception. -->
-    <string name="settings_privacy_detail">Shelfie never uploads screenshots or recognised text. When you choose Share or Export, Android hands only that selected content to the app or location you choose.</string>
+    <string name="settings_privacy_detail">Shelfie never uploads screenshots or recognised text. When you choose Share, Export, or Back up organization, Android hands only that selected content to the app or location you choose.</string>
 
     <!-- DELETE THIS ONE LINE if the app ever declares the INTERNET permission. -->
     <string name="settings_privacy_no_network">Shelfie has no internet permission, so it cannot upload your library.</string>

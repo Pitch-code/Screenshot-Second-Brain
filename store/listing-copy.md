@@ -44,6 +44,10 @@ Tickets, Wi-Fi passwords, Products, Recipes, Documents, Places and more.
 Sorted somewhere you disagree with? Tap it once and Shelfie learns your rule.
 Your categories, not ours.
 
+Back up your folders, sorting rules, notes, Keep choices and manual categories as a
+versioned organization file. Screenshot bytes, recognised text, purchases, reminders
+and usage history stay out of that backup.
+
 
 EVERY SCREENSHOT COMES WITH ITS NEXT STEP
 

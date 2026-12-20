@@ -18,6 +18,7 @@ import com.shelfie.core.database.entity.ScreenshotTextEntity
 import com.shelfie.core.datastore.ShelfiePreferences
 import com.shelfie.core.datastore.UserRuleStore
 import com.shelfie.core.model.ImageLabelEvidence
+import com.shelfie.core.media.backup.OrganizationRestoreRecovery
 import com.shelfie.core.model.IndexState
 import com.shelfie.core.model.ScreenshotSource
 import com.shelfie.core.ocr.BitmapDecoder
@@ -71,6 +72,7 @@ class PickerImportExpirySerializationTest {
     private lateinit var mediaMutationCoordinator: MediaMutationCoordinator
     private lateinit var thumbnailDirectory: File
     private lateinit var originalDirectory: File
+    private var restoreRecoveryCalls = 0
 
     @Before
     fun setUp() {
@@ -94,6 +96,7 @@ class PickerImportExpirySerializationTest {
         originalDirectory = File(context.filesDir, PickerOriginalStore.DIRECTORY)
         originalDirectory.deleteRecursively()
         originalDirectory.mkdirs()
+        restoreRecoveryCalls = 0
     }
 
     @After
@@ -102,6 +105,53 @@ class PickerImportExpirySerializationTest {
         database.close()
         thumbnailDirectory.deleteRecursively()
         originalDirectory.deleteRecursively()
+    }
+
+    @Test
+    fun `picker preparation waits for organization restore recovery`() = runTest {
+        val source = sourceImage("recovery-order.png")
+        val sourceUri = Uri.fromFile(source)
+        val recoveryStarted = CompletableDeferred<Unit>()
+        val releaseRecovery = CompletableDeferred<Unit>()
+        val recognizer = CountingRecognizer()
+        val (importer, _) = graph(
+            pickerFiles = ThumbnailPickerFileDeletionBoundary(thumbnailStore, originalStore),
+            recognizer = recognizer,
+            restoreRecovery = {
+                recoveryStarted.complete(Unit)
+                releaseRecovery.await()
+            },
+        )
+
+        val importing = async(Dispatchers.IO) { importer.import(listOf(sourceUri)) }
+        recoveryStarted.await()
+
+        assertThat(dao.idForMediaStoreId(stableKey(sourceUri))).isNull()
+        assertThat(originalDirectory.listFiles().orEmpty()).isEmpty()
+        assertThat(recognizer.calls).isEqualTo(0)
+
+        releaseRecovery.complete(Unit)
+        assertThat(importing.await()).isEqualTo(1)
+        assertThat(recognizer.calls).isEqualTo(1)
+    }
+
+    @Test
+    fun `failed organization recovery blocks picker file Room and OCR side effects`() = runTest {
+        val source = sourceImage("recovery-failure.png")
+        val sourceUri = Uri.fromFile(source)
+        val recognizer = CountingRecognizer()
+        val (importer, _) = graph(
+            pickerFiles = ThumbnailPickerFileDeletionBoundary(thumbnailStore, originalStore),
+            recognizer = recognizer,
+            restoreRecovery = { error("forced restore recovery failure") },
+        )
+
+        val failure = runCatching { importer.import(listOf(sourceUri)) }.exceptionOrNull()
+
+        assertThat(failure).isNotNull()
+        assertThat(dao.idForMediaStoreId(stableKey(sourceUri))).isNull()
+        assertThat(originalDirectory.listFiles().orEmpty()).isEmpty()
+        assertThat(recognizer.calls).isEqualTo(0)
     }
 
     @Test
@@ -114,6 +164,7 @@ class PickerImportExpirySerializationTest {
         )
 
         assertThat(importer.import(listOf(sourceUri))).isEqualTo(1)
+        assertThat(restoreRecoveryCalls).isEqualTo(1)
 
         val rowId = checkNotNull(dao.idForMediaStoreId(stableKey(sourceUri)))
         val row = checkNotNull(dao.entityById(rowId))
@@ -204,6 +255,7 @@ class PickerImportExpirySerializationTest {
     private fun graph(
         pickerFiles: PickerFileDeletionBoundary,
         recognizer: TextRecognitionEngine,
+        restoreRecovery: suspend () -> Unit = { restoreRecoveryCalls++ },
     ): Pair<PickerImporter, ScreenshotDeleter> {
         val reminderStateCoordinator = ReminderStateCoordinator()
         val reminderScheduler = ReminderScheduler(
@@ -255,6 +307,9 @@ class PickerImportExpirySerializationTest {
             repository = repository,
             indexer = indexer,
             quota = IndexingQuota(dao, preferences),
+            organizationRestoreRecovery = OrganizationRestoreRecovery {
+                restoreRecovery()
+            },
         )
         return PickerImporter(
             dao = dao,
@@ -326,6 +381,14 @@ class PickerImportExpirySerializationTest {
             started.complete(Unit)
             resume.await()
             return OcrResult.Success(text, blockCount = 1)
+        }
+    }
+
+    private class CountingRecognizer : TextRecognitionEngine {
+        var calls = 0
+        override suspend fun recognize(bitmap: Bitmap): OcrResult {
+            calls++
+            return OcrResult.Success("counted OCR", blockCount = 1)
         }
     }
 

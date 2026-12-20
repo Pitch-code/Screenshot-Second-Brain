@@ -1,11 +1,13 @@
 package com.shelfie.core.datastore
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.google.common.truth.Truth.assertThat
 import com.shelfie.core.model.ScreenshotCategory
 import java.io.File
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.Rule
 import org.junit.Test
@@ -276,6 +278,43 @@ class UserRuleStoreTest {
         assertThat(updated.pendingMutation).isNull()
         assertThat(store.pendingMutation()).isNull()
     }
+
+    @Test
+    fun `restore merge preserves order allocates fresh ids and never touches entitlement`() =
+        runTest {
+            val dataStore = PreferenceDataStoreFactory.create(
+                scope = backgroundScope,
+                produceFile = { File(temporaryFolder.root, "restore.preferences_pb") },
+            )
+            val supporterKey = booleanPreferencesKey("supporter_unlocked")
+            dataStore.edit { it[supporterKey] = true }
+            val store = UserRuleStore(dataStore)
+            val existing = checkNotNull(
+                store.add("existing rule", ScreenshotCategory.DOCUMENTS),
+            )
+
+            val result = store.mergeForRestore(
+                listOf(
+                    RuleRestoreImport("existing rule", ScreenshotCategory.DOCUMENTS, true),
+                    RuleRestoreImport("new payment", ScreenshotCategory.PAYMENTS, false),
+                    RuleRestoreImport("existing rule", ScreenshotCategory.TRAVEL, true),
+                ),
+            )
+
+            assertThat(result).isEqualTo(RuleRestoreMergeResult(1, 1, 1))
+            assertThat(store.current()).containsExactly(
+                existing,
+                StoredRule(2, "new payment", ScreenshotCategory.PAYMENTS, enabled = false),
+            ).inOrder()
+            assertThat(dataStore.data.first()[supporterKey]).isTrue()
+
+            val repeated = store.mergeForRestore(
+                listOf(RuleRestoreImport("new payment", ScreenshotCategory.PAYMENTS, false)),
+            )
+            assertThat(repeated).isEqualTo(RuleRestoreMergeResult(0, 1, 0))
+            val next = checkNotNull(store.add("later rule", ScreenshotCategory.STUDY))
+            assertThat(next.id).isEqualTo(3L)
+        }
 
     @Test
     fun `blank keyword is rejected without allocating an id`() = runTest {

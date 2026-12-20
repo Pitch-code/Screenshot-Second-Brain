@@ -1,5 +1,6 @@
 package com.shelfie.feature.settings
 
+import android.net.Uri
 import android.app.Activity
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -18,6 +19,11 @@ import com.shelfie.core.media.RuleEditResult
 import com.shelfie.core.media.RuleMatchPreview
 import com.shelfie.core.media.ScreenshotDeleter
 import com.shelfie.core.media.ScreenshotRepository
+import com.shelfie.core.media.backup.OrganizationBackupFailure
+import com.shelfie.core.media.backup.OrganizationBackupManager
+import com.shelfie.core.media.backup.OrganizationBackupOperation
+import com.shelfie.core.media.backup.OrganizationRestorePlan
+import com.shelfie.core.media.backup.OrganizationRestorePreview
 import com.shelfie.core.model.MediaFolder
 import com.shelfie.core.model.MediaAccess
 import com.shelfie.core.model.ScreenshotCategory
@@ -47,6 +53,7 @@ class SettingsViewModel @Inject constructor(
     private val quota: IndexingQuota,
     private val deleter: ScreenshotDeleter,
     private val scheduler: IndexScheduler,
+    private val organizationBackupManager: OrganizationBackupManager,
 ) : ViewModel() {
 
     private val message = MutableStateFlow<UiMessage?>(null)
@@ -56,6 +63,11 @@ class SettingsViewModel @Inject constructor(
 
     private val rulePreviewKeyword = MutableStateFlow("")
     private val ruleMutation = MutableStateFlow<RuleMutationUiState>(RuleMutationUiState.Idle)
+    private val _organizationTransfer = MutableStateFlow<OrganizationTransferUiState>(
+        OrganizationTransferUiState.Idle,
+    )
+    val organizationTransfer: StateFlow<OrganizationTransferUiState> = _organizationTransfer
+    private var pendingRestorePlan: OrganizationRestorePlan? = null
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val rulePreview: StateFlow<SettingsRulePreviewState> = rulePreviewKeyword
@@ -386,6 +398,94 @@ class SettingsViewModel @Inject constructor(
         initialValue = FolderPickerState(),
     )
 
+    // ------------------------------------------------ organization portability
+
+    fun onBackupOrganization(uri: Uri) {
+        if (_organizationTransfer.value is OrganizationTransferUiState.Working) return
+        _organizationTransfer.value = OrganizationTransferUiState.Working
+        viewModelScope.launch {
+            when (val result = organizationBackupManager.backupTo(uri)) {
+                is OrganizationBackupOperation.Success -> {
+                    val saved = result.value
+                    message.value = UiMessage.Text(
+                        R.string.settings_backup_saved,
+                        listOf(saved.folders, saved.rules, saved.items, saved.skippedItems),
+                    )
+                }
+                is OrganizationBackupOperation.Failure ->
+                    message.value = organizationFailureMessage(result.reason)
+            }
+            _organizationTransfer.value = OrganizationTransferUiState.Idle
+        }
+    }
+
+    fun onPreviewOrganizationRestore(uri: Uri) {
+        if (_organizationTransfer.value is OrganizationTransferUiState.Working) return
+        pendingRestorePlan = null
+        _organizationTransfer.value = OrganizationTransferUiState.Working
+        viewModelScope.launch {
+            when (val result = organizationBackupManager.previewRestore(uri)) {
+                is OrganizationBackupOperation.Success -> {
+                    pendingRestorePlan = result.value
+                    _organizationTransfer.value = OrganizationTransferUiState.Preview(
+                        result.value.summary,
+                    )
+                }
+                is OrganizationBackupOperation.Failure -> {
+                    message.value = organizationFailureMessage(result.reason)
+                    _organizationTransfer.value = OrganizationTransferUiState.Idle
+                }
+            }
+        }
+    }
+
+    fun onCancelOrganizationRestore() {
+        pendingRestorePlan = null
+        _organizationTransfer.value = OrganizationTransferUiState.Idle
+    }
+
+    fun onConfirmOrganizationRestore() {
+        val plan = pendingRestorePlan ?: return
+        if (_organizationTransfer.value !is OrganizationTransferUiState.Preview) return
+        _organizationTransfer.value = OrganizationTransferUiState.Working
+        viewModelScope.launch {
+            when (val result = organizationBackupManager.applyRestore(plan)) {
+                is OrganizationBackupOperation.Success -> {
+                    val restored = result.value
+                    message.value = UiMessage.Text(
+                        R.string.settings_restore_org_done,
+                        listOf(
+                            restored.itemsUpdated,
+                            restored.foldersCreated,
+                            restored.rulesCreated,
+                            restored.conflicts,
+                            restored.unmatched + restored.ambiguous,
+                        ),
+                    )
+                }
+                is OrganizationBackupOperation.Failure ->
+                    message.value = organizationFailureMessage(result.reason)
+            }
+            pendingRestorePlan = null
+            _organizationTransfer.value = OrganizationTransferUiState.Idle
+        }
+    }
+
+    private fun organizationFailureMessage(
+        failure: OrganizationBackupFailure,
+    ): UiMessage.Text = UiMessage.Text(
+        when (failure) {
+            OrganizationBackupFailure.TOO_LARGE -> R.string.settings_backup_too_large
+            OrganizationBackupFailure.INVALID_OR_UNSUPPORTED ->
+                R.string.settings_backup_invalid
+            OrganizationBackupFailure.INCOMPLETE_RULE_MUTATION ->
+                R.string.settings_backup_rule_pending
+            OrganizationBackupFailure.CANNOT_READ,
+            OrganizationBackupFailure.CANNOT_WRITE,
+            -> R.string.settings_backup_failed
+        },
+    )
+
     // Rules are created where a wrong category is noticed, through the explicit
     // recognised-text section in the viewer's Move dialog. Settings manages the
     // persisted list and previews edits against the same safe matcher.
@@ -441,6 +541,12 @@ data class FolderPickerState(
     val available: List<MediaFolder> = emptyList(),
     val chosen: Set<String> = emptySet(),
 )
+
+sealed interface OrganizationTransferUiState {
+    data object Idle : OrganizationTransferUiState
+    data object Working : OrganizationTransferUiState
+    data class Preview(val summary: OrganizationRestorePreview) : OrganizationTransferUiState
+}
 
 sealed interface RuleMutationUiState {
     val isPending: Boolean
