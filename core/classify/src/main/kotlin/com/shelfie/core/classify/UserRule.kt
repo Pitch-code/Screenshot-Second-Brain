@@ -43,11 +43,12 @@ object UserRuleKeyword {
 
     private val whitespace = Regex("""[\s\p{Z}]+""")
 
-    // Any three-letter code next to an amount is treated as currency/value-shaped.
-    // This intentionally errs conservative: accepting an uncommon ISO code as a
-    // standing text rule is more harmful than rejecting a rare three-letter word +
-    // number phrase. Unicode currency symbols and the common "Rs." form are covered.
-    private const val CURRENCY = """(?:\p{Sc}|Rs\.?|[A-Z]{3})"""
+    // ISO 4217 active/special codes plus Unicode currency symbols and "Rs.".
+    // An explicit list avoids treating every three-letter word (for example "pay")
+    // as currency while still rejecting uncommon codes such as ARS, CZK and TWD.
+    private const val ISO_CURRENCY =
+        """(?:AED|AFN|ALL|AMD|ANG|AOA|ARS|AUD|AWG|AZN|BAM|BBD|BDT|BGN|BHD|BIF|BMD|BND|BOB|BOV|BRL|BSD|BTN|BWP|BYN|BZD|CAD|CDF|CHE|CHF|CHW|CLF|CLP|CNY|COP|COU|CRC|CUC|CUP|CVE|CZK|DJF|DKK|DOP|DZD|EGP|ERN|ETB|EUR|FJD|FKP|GBP|GEL|GHS|GIP|GMD|GNF|GTQ|GYD|HKD|HNL|HRK|HTG|HUF|IDR|ILS|INR|IQD|IRR|ISK|JMD|JOD|JPY|KES|KGS|KHR|KMF|KPW|KRW|KWD|KYD|KZT|LAK|LBP|LKR|LRD|LSL|LYD|MAD|MDL|MGA|MKD|MMK|MNT|MOP|MRU|MUR|MVR|MWK|MXN|MXV|MYR|MZN|NAD|NGN|NIO|NOK|NPR|NZD|OMR|PAB|PEN|PGK|PHP|PKR|PLN|PYG|QAR|RON|RSD|RUB|RWF|SAR|SBD|SCR|SDG|SEK|SGD|SHP|SLE|SLL|SOS|SRD|SSP|STN|SVC|SYP|SZL|THB|TJS|TMT|TND|TOP|TRY|TTD|TWD|TZS|UAH|UGX|USD|USN|UYI|UYU|UYW|UZS|VED|VES|VND|VUV|WST|XAF|XAG|XAU|XBA|XBB|XBC|XBD|XCD|XDR|XOF|XPD|XPF|XPT|XSU|XTS|XUA|XXX|YER|ZAR|ZMW|ZWG)"""
+    private const val CURRENCY = """(?:\p{Sc}|Rs\.?|$ISO_CURRENCY)"""
     private const val NUMBER =
         """[+-]?(?:\p{N}{1,3}(?:[,\s.]\p{N}{2,3})+|\p{N}+)(?:[.,]\p{N}{1,2})?"""
 
