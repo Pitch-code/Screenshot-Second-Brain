@@ -211,9 +211,13 @@ class ScreenshotImageSharerTest {
         assertThat(ready.failures).containsExactly(
             ImageShareFailure(legacyId, ImageShareFailureReason.ORIGINAL_UNAVAILABLE),
         )
+        assertThat(ready.sharedIds).containsExactly(shareable)
         assertThat(
-            retainedSelectionAfterShare(setOf(shareable, legacyId), ready.failures),
-        ).containsExactly(legacyId)
+            selectionAfterShare(
+                current = linkedSetOf(shareable, legacyId, 777L),
+                sharedIds = ready.sharedIds,
+            ),
+        ).containsExactly(legacyId, 777L).inOrder()
     }
 
     @Test
@@ -231,8 +235,13 @@ class ScreenshotImageSharerTest {
         assertThat(ready.failures).containsExactly(
             ImageShareFailure(ids.last(), ImageShareFailureReason.SELECTION_LIMIT),
         )
-        assertThat(retainedSelectionAfterShare(ids.toSet(), ready.failures))
-            .containsExactly(ids.last())
+        val concurrentlySelected = -9_999L
+        assertThat(
+            selectionAfterShare(
+                current = (ids + concurrentlySelected).toSet(),
+                sharedIds = ready.sharedIds,
+            ),
+        ).containsExactly(ids.last(), concurrentlySelected)
     }
 
     @Test

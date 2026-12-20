@@ -41,9 +41,11 @@ data class ImageShareFailure(
 sealed interface ImageSharePreparation {
     data class Ready(
         val chooserIntent: Intent,
-        val sharedCount: Int,
+        val sharedIds: Set<Long>,
         val failures: List<ImageShareFailure>,
-    ) : ImageSharePreparation
+    ) : ImageSharePreparation {
+        val sharedCount: Int get() = sharedIds.size
+    }
 
     data class NothingShareable(
         val failures: List<ImageShareFailure>,
@@ -102,7 +104,7 @@ class ScreenshotImageSharer @Inject constructor(
             }
             ImageSharePreparation.Ready(
                 chooserIntent = buildChooser(streams),
-                sharedCount = streams.size,
+                sharedIds = streams.mapTo(linkedSetOf(), ShareStream::screenshotId),
                 failures = failures,
             )
         }
@@ -113,14 +115,22 @@ class ScreenshotImageSharer @Inject constructor(
                 val uri = row.uri.toUri()
                 if (uri.scheme != ContentResolver.SCHEME_CONTENT) return null
                 contentResolver.openAssetFileDescriptor(uri, "r")?.use {
-                    ShareStream(uri, imageMimeType(contentResolver.getType(uri), row.displayName))
+                    ShareStream(
+                        screenshotId = row.id,
+                        uri = uri,
+                        mimeType = imageMimeType(contentResolver.getType(uri), row.displayName),
+                    )
                 }
             }
 
             ScreenshotSource.PICKER -> {
                 val file = originalStore.managedFile(row.uri) ?: return null
                 val uri = privateUriFactory.uriFor(file)
-                ShareStream(uri, imageMimeType(null, file.name))
+                ShareStream(
+                    screenshotId = row.id,
+                    uri = uri,
+                    mimeType = imageMimeType(null, file.name),
+                )
             }
         }
     } catch (error: CancellationException) {
@@ -172,7 +182,11 @@ class ScreenshotImageSharer @Inject constructor(
             ?: "image/*"
     }
 
-    private data class ShareStream(val uri: Uri, val mimeType: String)
+    private data class ShareStream(
+        val screenshotId: Long,
+        val uri: Uri,
+        val mimeType: String,
+    )
 
     companion object {
         const val MAX_SHARE_IMAGES = 100

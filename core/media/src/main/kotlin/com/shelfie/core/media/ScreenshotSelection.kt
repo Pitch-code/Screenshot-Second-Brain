@@ -145,9 +145,9 @@ class ScreenshotSelection(
     suspend fun prepareImageShare(): ImageSharePreparation =
         imageSharer.prepare(selectedIds.value)
 
-    /** Keeps only items that were not included in a launched partial share. */
-    fun retainShareFailures(failures: List<ImageShareFailure>) {
-        selectedIds.update { current -> retainedSelectionAfterShare(current, failures) }
+    /** Removes only screenshots included in the Sharesheet payload that launched. */
+    fun removeShared(sharedIds: Set<Long>) {
+        selectedIds.update { current -> selectionAfterShare(current, sharedIds) }
     }
 
     // ------------------------------------------------------------------ moving
@@ -208,10 +208,7 @@ class ScreenshotSelection(
     }
 }
 
-internal fun retainedSelectionAfterShare(
+internal fun selectionAfterShare(
     current: Set<Long>,
-    failures: List<ImageShareFailure>,
-): Set<Long> {
-    val failedIds = failures.mapTo(hashSetOf(), ImageShareFailure::screenshotId)
-    return current.filterTo(linkedSetOf()) { it in failedIds }
-}
+    sharedIds: Set<Long>,
+): Set<Long> = current.filterTo(linkedSetOf()) { it !in sharedIds }
