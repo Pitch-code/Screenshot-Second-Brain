@@ -1,5 +1,6 @@
 package com.shelfie.feature.cleanup
 
+import android.text.format.DateUtils
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -25,7 +26,9 @@ import androidx.compose.material.icons.outlined.HistoryToggleOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
@@ -42,16 +45,22 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil3.compose.AsyncImage
 import com.shelfie.core.designsystem.component.EmptyState
 import com.shelfie.core.designsystem.component.SelectableThumbnail
-import com.shelfie.core.model.ByteFormat
-import com.shelfie.core.model.ScreenshotSource
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.res.pluralStringResource
 import com.shelfie.core.designsystem.component.resolve
+import com.shelfie.core.media.DuplicateGroup
+import com.shelfie.core.media.DuplicateKind
+import com.shelfie.core.model.ByteFormat
+import com.shelfie.core.model.Screenshot
+import com.shelfie.core.model.ScreenshotSource
 
 @Composable
 fun CleanupScreen(
@@ -101,6 +110,7 @@ fun CleanupScreen(
                 onToggle = viewModel::onToggleSelected,
                 onSelectAll = viewModel::onSelectAll,
                 onClear = viewModel::onClearSelection,
+                onKeep = viewModel::onDuplicateKeeperChanged,
                 onBack = viewModel::onCategoryClosed,
                 onDelete = {
                     viewModel.onDeleteSelected { sender ->
@@ -129,7 +139,7 @@ fun CleanupScreen(
 private fun Overview(state: CleanupUiState, onOpen: (CleanupGroup) -> Unit) {
     val cleanupItems = state.report.duplicateGroups.flatMap { it.removable } +
         state.report.blurry +
-        state.report.oldAndUnopened
+        state.report.olderScreenshots
     val hasMediaStoreItems = cleanupItems.any { it.source == ScreenshotSource.MEDIA_STORE }
     val hasPickerItems = cleanupItems.any { it.source == ScreenshotSource.PICKER }
     val canStateExactReclaimableBytes = state.canDeleteFiles && !hasPickerItems
@@ -155,6 +165,15 @@ private fun Overview(state: CleanupUiState, onOpen: (CleanupGroup) -> Unit) {
                         },
                     ),
                     style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = pluralStringResource(
+                        R.plurals.cleanup_total_candidate_count,
+                        state.report.totalCandidateCount,
+                        state.report.totalCandidateCount,
+                    ),
+                    style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 if (!state.canDeleteFiles && hasMediaStoreItems) {
@@ -207,19 +226,19 @@ private fun Overview(state: CleanupUiState, onOpen: (CleanupGroup) -> Unit) {
         item {
             CleanupCard(
                 icon = Icons.Outlined.HistoryToggleOff,
-                title = stringResource(R.string.cleanup_old_title),
+                title = stringResource(R.string.cleanup_older_title),
                 subtitle = stringResource(
                     R.string.cleanup_subtitle_format,
                     pluralStringResource(
                         R.plurals.cleanup_screenshot_count,
-                        state.report.oldAndUnopened.size,
-                        state.report.oldAndUnopened.size,
+                        state.report.olderScreenshots.size,
+                        state.report.olderScreenshots.size,
                     ),
-                    ByteFormat.format(state.report.oldBytes),
+                    ByteFormat.format(state.report.olderBytes),
                 ),
-                detail = stringResource(R.string.cleanup_old_detail),
-                enabled = state.report.oldAndUnopened.isNotEmpty(),
-                onClick = { onOpen(CleanupGroup.OLD) },
+                detail = stringResource(R.string.cleanup_older_detail),
+                enabled = state.report.olderScreenshots.isNotEmpty(),
+                onClick = { onOpen(CleanupGroup.OLDER) },
             )
         }
     }
@@ -282,47 +301,33 @@ private fun GroupDetail(
     group: CleanupGroup,
     state: CleanupUiState,
     onToggle: (Long) -> Unit,
-    onSelectAll: (List<Long>) -> Unit,
+    onSelectAll: () -> Unit,
     onClear: () -> Unit,
+    onKeep: (groupId: Long, memberId: Long) -> Unit,
     onBack: () -> Unit,
     onDelete: () -> Unit,
 ) {
-    val items = state.itemsFor(group)
-    val selectedItems = items.filter { it.id in state.selectedIds }
-    val selectedBytes = selectedItems.sumOf { it.sizeBytes }
-    val deletionMode = cleanupDeletionMode(
-        screenshots = selectedItems.ifEmpty { items },
-        canDeleteMediaStoreFiles = state.canDeleteFiles,
-    )
-    val canStateExactReclaimableBytes = deletionMode == CleanupDeletionMode.SYSTEM_CONFIRMATION &&
-        selectedItems.all { it.source == ScreenshotSource.MEDIA_STORE }
+    if (group == CleanupGroup.DUPLICATES) {
+        DuplicateGroupDetail(
+            state = state,
+            onToggle = onToggle,
+            onSelectAll = onSelectAll,
+            onClear = onClear,
+            onKeep = onKeep,
+            onBack = onBack,
+            onDelete = onDelete,
+        )
+        return
+    }
 
+    val items = state.itemsFor(group)
     Column(modifier = Modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            TextButton(onClick = onBack) { Text(stringResource(R.string.cleanup_back)) }
-            Box(modifier = Modifier.weight(1f))
-            TextButton(
-                onClick = {
-                    if (state.selectedIds.size == items.size) onClear()
-                    else onSelectAll(items.map { it.id })
-                },
-            ) {
-                Text(
-                    stringResource(
-                        if (state.selectedIds.size == items.size) {
-                            R.string.cleanup_clear
-                        } else {
-                            R.string.cleanup_select_all
-                        },
-                    ),
-                )
-            }
-        }
+        ReviewHeader(
+            allSelected = items.isNotEmpty() && items.all { it.id in state.selectedIds },
+            onSelectAll = onSelectAll,
+            onClear = onClear,
+            onBack = onBack,
+        )
 
         LazyVerticalGrid(
             columns = GridCells.Adaptive(minSize = 104.dp),
@@ -340,52 +345,306 @@ private fun GroupDetail(
             }
         }
 
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+        DeletionFooter(
+            items = items,
+            state = state,
+            onDelete = onDelete,
+            onBack = onBack,
+        )
+    }
+}
+
+/** Every duplicate component stays together so the keeper decision has context. */
+@Composable
+private fun DuplicateGroupDetail(
+    state: CleanupUiState,
+    onToggle: (Long) -> Unit,
+    onSelectAll: () -> Unit,
+    onClear: () -> Unit,
+    onKeep: (groupId: Long, memberId: Long) -> Unit,
+    onBack: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val groups = state.report.duplicateGroups
+    val removable = groups.flatMap { it.removable }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        ReviewHeader(
+            allSelected = removable.isNotEmpty() &&
+                removable.all { it.id in state.selectedIds },
+            onSelectAll = onSelectAll,
+            onClear = onClear,
+            onBack = onBack,
+        )
+
+        LazyColumn(
+            modifier = Modifier.weight(1f),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(
-                text = if (canStateExactReclaimableBytes) {
-                    pluralStringResource(
-                        R.plurals.cleanup_selected_summary,
-                        state.selectedIds.size,
-                        state.selectedIds.size,
-                        ByteFormat.format(selectedBytes),
+            groups.forEach { duplicateGroup ->
+                item(key = duplicateGroup.id) {
+                    DuplicateReviewGroup(
+                        group = duplicateGroup,
+                        selectedIds = state.selectedIds,
+                        onToggle = onToggle,
+                        onKeep = onKeep,
                     )
-                } else {
-                    pluralStringResource(
-                        R.plurals.cleanup_selected_count,
-                        state.selectedIds.size,
-                        state.selectedIds.size,
-                    )
-                },
-                style = MaterialTheme.typography.bodyLarge,
-            )
-            Button(
-                onClick = onDelete,
-                enabled = state.selectedIds.isNotEmpty(),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Icon(Icons.Outlined.CleaningServices, contentDescription = null)
-                Text("  " + stringResource(R.string.cleanup_delete_selected))
+                }
             }
-            OutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) {
-                Text(stringResource(R.string.cleanup_cancel))
-            }
+        }
+
+        DeletionFooter(
+            items = removable,
+            state = state,
+            onDelete = onDelete,
+            onBack = onBack,
+        )
+    }
+}
+
+@Composable
+private fun ReviewHeader(
+    allSelected: Boolean,
+    onSelectAll: () -> Unit,
+    onClear: () -> Unit,
+    onBack: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        TextButton(onClick = onBack) { Text(stringResource(R.string.cleanup_back)) }
+        Box(modifier = Modifier.weight(1f))
+        TextButton(onClick = if (allSelected) onClear else onSelectAll) {
             Text(
-                text = stringResource(
-                    when (deletionMode) {
-                        CleanupDeletionMode.SYSTEM_CONFIRMATION -> R.string.cleanup_recovery_note
-                        CleanupDeletionMode.PICKER_ONLY -> R.string.cleanup_picker_delete_note
-                        CleanupDeletionMode.INDEX_ONLY -> R.string.cleanup_index_only_note
-                        CleanupDeletionMode.MIXED_LEGACY -> R.string.cleanup_mixed_legacy_note
-                    },
+                stringResource(
+                    if (allSelected) R.string.cleanup_clear else R.string.cleanup_select_all,
                 ),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+    }
+}
+
+@Composable
+private fun DuplicateReviewGroup(
+    group: DuplicateGroup,
+    selectedIds: Set<Long>,
+    onToggle: (Long) -> Unit,
+    onKeep: (groupId: Long, memberId: Long) -> Unit,
+) {
+    val orderedMembers = group.allMembers.sortedWith(
+        compareBy<Screenshot> { it.id != group.keep.id }
+            .thenBy { it.dateAdded }
+            .thenBy { it.id },
+    )
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        ),
+    ) {
+        Column {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = stringResource(
+                        if (group.kind == DuplicateKind.EXACT) {
+                            R.string.cleanup_exact_copies
+                        } else {
+                            R.string.cleanup_similar_screenshots
+                        },
+                    ),
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                Text(
+                    text = stringResource(
+                        if (group.kind == DuplicateKind.EXACT) {
+                            R.string.cleanup_exact_copies_detail
+                        } else {
+                            R.string.cleanup_similar_screenshots_detail
+                        },
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            orderedMembers.forEachIndexed { index, screenshot ->
+                if (index > 0) HorizontalDivider()
+                DuplicateMemberRow(
+                    screenshot = screenshot,
+                    isKeeper = screenshot.id == group.keep.id,
+                    selected = screenshot.id in selectedIds,
+                    onToggle = { onToggle(screenshot.id) },
+                    onKeep = { onKeep(group.id, screenshot.id) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DuplicateMemberRow(
+    screenshot: Screenshot,
+    isKeeper: Boolean,
+    selected: Boolean,
+    onToggle: () -> Unit,
+    onKeep: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        AsyncImage(
+            model = screenshot.displayUri,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.size(width = 72.dp, height = 96.dp),
+        )
+
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            ScreenshotMetadata(screenshot)
+            if (isKeeper) {
+                Text(
+                    text = stringResource(R.string.cleanup_currently_kept),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Checkbox(
+                        checked = selected,
+                        onCheckedChange = { onToggle() },
+                    )
+                    Text(
+                        text = stringResource(R.string.cleanup_select_for_deletion),
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = onKeep) {
+                        Text(stringResource(R.string.cleanup_keep_this))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ScreenshotMetadata(screenshot: Screenshot) {
+    val context = LocalContext.current
+    val details = buildList {
+        if (screenshot.width > 0 && screenshot.height > 0) {
+            add(
+                stringResource(
+                    R.string.cleanup_dimensions,
+                    screenshot.width,
+                    screenshot.height,
+                ),
+            )
+        }
+        if (screenshot.sizeBytes > 0) add(ByteFormat.format(screenshot.sizeBytes))
+        if (screenshot.dateAdded > 0) {
+            val milliseconds = screenshot.dateAdded
+                .coerceAtMost(Long.MAX_VALUE / 1_000L) * 1_000L
+            add(
+                DateUtils.formatDateTime(
+                    context,
+                    milliseconds,
+                    DateUtils.FORMAT_SHOW_DATE or
+                        DateUtils.FORMAT_ABBREV_MONTH or
+                        DateUtils.FORMAT_SHOW_YEAR,
+                ),
+            )
+        }
+    }
+
+    if (details.isNotEmpty()) {
+        Text(
+            text = details.joinToString(" · "),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun DeletionFooter(
+    items: List<Screenshot>,
+    state: CleanupUiState,
+    onDelete: () -> Unit,
+    onBack: () -> Unit,
+) {
+    val selectedItems = items.filter { it.id in state.selectedIds }
+    val selectedBytes = selectedItems.sumOf { it.sizeBytes }
+    val deletionMode = cleanupDeletionMode(
+        screenshots = selectedItems.ifEmpty { items },
+        canDeleteMediaStoreFiles = state.canDeleteFiles,
+    )
+    val canStateExactReclaimableBytes = deletionMode == CleanupDeletionMode.SYSTEM_CONFIRMATION &&
+        selectedItems.all { it.source == ScreenshotSource.MEDIA_STORE }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = if (canStateExactReclaimableBytes) {
+                pluralStringResource(
+                    R.plurals.cleanup_selected_summary,
+                    selectedItems.size,
+                    selectedItems.size,
+                    ByteFormat.format(selectedBytes),
+                )
+            } else {
+                pluralStringResource(
+                    R.plurals.cleanup_selected_count,
+                    selectedItems.size,
+                    selectedItems.size,
+                )
+            },
+            style = MaterialTheme.typography.bodyLarge,
+        )
+        Button(
+            onClick = onDelete,
+            enabled = selectedItems.isNotEmpty(),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Icon(Icons.Outlined.CleaningServices, contentDescription = null)
+            Text("  " + stringResource(R.string.cleanup_delete_selected))
+        }
+        OutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) {
+            Text(stringResource(R.string.cleanup_cancel))
+        }
+        Text(
+            text = stringResource(
+                when (deletionMode) {
+                    CleanupDeletionMode.SYSTEM_CONFIRMATION -> R.string.cleanup_recovery_note
+                    CleanupDeletionMode.PICKER_ONLY -> R.string.cleanup_picker_delete_note
+                    CleanupDeletionMode.INDEX_ONLY -> R.string.cleanup_index_only_note
+                    CleanupDeletionMode.MIXED_LEGACY -> R.string.cleanup_mixed_legacy_note
+                },
+            ),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }

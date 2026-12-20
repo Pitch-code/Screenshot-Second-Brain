@@ -67,7 +67,7 @@ Four destinations. A fifth would be a mistake.
 ```
 ┌─ Shelf (home)      newest-first feed, category chips, index status
 ├─ Search            full-text, filters, natural-language on capable devices
-├─ Cleanup           duplicates, blurry, old & never-opened, bulk delete
+├─ Cleanup           duplicates, blurry, older screenshots, bulk delete
 └─ Settings          permissions, rules, appearance, purchase, privacy
 ```
 
@@ -164,7 +164,7 @@ Bottom sheet, not a new screen — keeps context and feels faster.
 ### 5. Cleanup
 
 Users came to reclaim storage; this is the second-strongest retention hook after search.
-- Cards: `Exact duplicates (24 · 61 MB)`, `Blurry / unreadable (8)`, `Older than 6 months, never opened (312 · 780 MB)`
+- Cards: `Duplicates (24 · 61 MB)`, `Blurry / unreadable (8)`, `Older screenshots (312 · 780 MB)`
 - Always **preview before delete**, always show **MB reclaimed**, always require explicit confirm
 - Move to an in-app 30-day **Recently deleted** holding area rather than hard-deleting. One accidental bulk delete produces a 1-star review that lasts forever.
 

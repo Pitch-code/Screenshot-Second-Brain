@@ -5,22 +5,24 @@ import com.shelfie.core.database.dao.ScreenshotDao
 import com.shelfie.core.database.entity.ScreenshotEntity
 import com.shelfie.core.database.entity.toDomain
 import com.shelfie.core.model.Screenshot
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Finds screenshots worth deleting.
+ * Finds screenshots worth reviewing for deletion.
  *
  * Cleanup is the second retention hook after search: people install to find
- * things and stay because the app keeps giving them storage back. So the figures
- * shown must be honest and the selection conservative — one wrongly deleted photo
+ * things and stay because the app keeps giving them storage back. The figures
+ * shown must be honest and the selection conservative. One wrongly deleted image
  * produces a one-star review that never goes away.
  */
 @Singleton
 class CleanupAnalyzer @Inject constructor(
     private val dao: ScreenshotDao,
+    private val contentDigestService: ContentDigestService,
 ) {
 
     suspend fun analyze(
@@ -29,91 +31,162 @@ class CleanupAnalyzer @Inject constructor(
         val duplicates = findDuplicateGroups()
         val blurry = dao.blurryScreenshots(ImageQuality.BLUR_VARIANCE_THRESHOLD.toFloat())
             .map(ScreenshotEntity::toDomain)
-        val old = dao.olderThan(nowSeconds - OLD_THRESHOLD_SECONDS)
+        val older = dao.olderThan(nowSeconds - OLDER_THRESHOLD_SECONDS)
             .map(ScreenshotEntity::toDomain)
 
         CleanupReport(
             duplicateGroups = duplicates,
             blurry = blurry,
-            oldAndUnopened = old,
+            olderScreenshots = older,
         )
     }
 
     /**
-     * Groups screenshots by perceptual hash, then merges groups whose hashes are
-     * within the near-duplicate distance.
-     *
-     * The **oldest** member of each group is marked as the one to keep, on the
-     * assumption that later copies are re-shares and re-compressions of an
-     * original the user already had.
+     * Builds deterministic perceptual connected components, then reads full file
+     * bytes only for members of those components. A component is exact only when
+     * every read succeeds and every SHA-256 digest is the same.
      */
     private suspend fun findDuplicateGroups(): List<DuplicateGroup> {
         val candidates = dao.duplicateCandidates()
-        if (candidates.isEmpty()) return emptyList()
+        if (candidates.size < 2) return emptyList()
 
-        val byHash = candidates.groupBy { it.perceptualHash }
-            .filterKeys { it != null }
-            .mapKeys { it.key!! }
+        val entitiesById = candidates.associateBy(ScreenshotEntity::id)
+        val matches = DuplicateAnalysis.connectedComponents(
+            candidates = candidates.mapNotNull { candidate ->
+                val hash = candidate.perceptualHash ?: return@mapNotNull null
+                DuplicateFingerprint(
+                    id = candidate.id,
+                    perceptualHash = hash,
+                    width = candidate.width,
+                    height = candidate.height,
+                )
+            },
+        )
 
-        val merged = mutableListOf<MutableList<ScreenshotEntity>>()
-        val consumedHashes = mutableSetOf<String>()
+        return buildList {
+            for (componentIds in matches.components) {
+                val entities = componentIds.mapNotNull(entitiesById::get)
+                if (entities.size < 2) continue
 
-        for ((hash, rows) in byHash) {
-            if (hash in consumedHashes) continue
+                val keeper = DuplicateAnalysis.recommendedKeeper(entities)
+                val members = entities
+                    .sortedWith(compareBy<ScreenshotEntity> { it.dateAdded }.thenBy { it.id })
+                    .map(ScreenshotEntity::toDomain)
 
-            val group = rows.toMutableList()
-            consumedHashes += hash
-
-            // Fold in visually-identical hashes that differ by a few bits.
-            for ((otherHash, otherRows) in byHash) {
-                if (otherHash == hash || otherHash in consumedHashes) continue
-                if (ImageQuality.areNearDuplicates(hash, otherHash)) {
-                    group += otherRows
-                    consumedHashes += otherHash
-                }
+                add(
+                    DuplicateGroup(
+                        id = componentIds.first(),
+                        kind = classifyKind(entities),
+                        keep = keeper.toDomain(),
+                        allMembers = members,
+                    ),
+                )
             }
-            if (group.size > 1) merged += group
         }
+    }
 
-        return merged.map { group ->
-            val sorted = group.sortedBy { it.dateAdded }
-            DuplicateGroup(
-                keep = sorted.first().toDomain(),
-                removable = sorted.drop(1).map(ScreenshotEntity::toDomain),
-            )
+    private suspend fun classifyKind(members: List<ScreenshotEntity>): DuplicateKind {
+        var sharedDigest: String? = null
+        for (member in members) {
+            val digest = try {
+                contentDigestService.sha256(member.localThumbnailPath ?: member.uri)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                null
+            } ?: return DuplicateKind.NEAR
+
+            if (sharedDigest == null) {
+                sharedDigest = digest
+            } else if (digest != sharedDigest) {
+                return DuplicateKind.NEAR
+            }
         }
+        return if (sharedDigest != null) DuplicateKind.EXACT else DuplicateKind.NEAR
     }
 
     private companion object {
-        /** Six months, matching the wording in the product spec. */
-        const val OLD_THRESHOLD_SECONDS = 182L * 24 * 60 * 60
+        /** Six months. Open tracking does not exist, so age is the only claim made. */
+        const val OLDER_THRESHOLD_SECONDS = 182L * 24 * 60 * 60
     }
 }
 
+enum class DuplicateKind {
+    /** Every member was read successfully and had one shared SHA-256 digest. */
+    EXACT,
+
+    /** Visually related, or exact-content verification could not be completed. */
+    NEAR,
+}
+
 /**
- * One set of visually identical screenshots.
+ * One connected set of duplicate candidates.
  *
- * [keep] is never offered for deletion — the user always ends up with a copy.
+ * [id] depends only on component membership, never on the current keeper.
+ * [removable] is always derived from [allMembers], so changing the keeper cannot
+ * accidentally leave that member available for deletion.
  */
 data class DuplicateGroup(
+    val id: Long,
+    val kind: DuplicateKind,
     val keep: Screenshot,
-    val removable: List<Screenshot>,
+    val allMembers: List<Screenshot>,
 ) {
-    val reclaimableBytes: Long get() = removable.sumOf { it.sizeBytes }
+    init {
+        require(allMembers.size > 1) { "A duplicate group needs at least two members" }
+        require(allMembers.map(Screenshot::id).distinct().size == allMembers.size) {
+            "Duplicate group members must have unique ids"
+        }
+        require(allMembers.any { it.id == keep.id }) { "Keeper must belong to its group" }
+    }
+
+    val removable: List<Screenshot>
+        get() = allMembers.filterNot { it.id == keep.id }
+
+    val reclaimableBytes: Long
+        get() = removable.sumOf { it.sizeBytes }
+
+    fun keeping(memberId: Long): DuplicateGroup {
+        val member = allMembers.firstOrNull { it.id == memberId } ?: return this
+        return copy(keep = member)
+    }
 }
 
 data class CleanupReport(
     val duplicateGroups: List<DuplicateGroup> = emptyList(),
     val blurry: List<Screenshot> = emptyList(),
-    val oldAndUnopened: List<Screenshot> = emptyList(),
+    val olderScreenshots: List<Screenshot> = emptyList(),
 ) {
-    val duplicateCount: Int get() = duplicateGroups.sumOf { it.removable.size }
-    val duplicateBytes: Long get() = duplicateGroups.sumOf { it.reclaimableBytes }
+    val duplicateCount: Int
+        get() = duplicateGroups.sumOf { it.removable.size }
 
-    val blurryBytes: Long get() = blurry.sumOf { it.sizeBytes }
-    val oldBytes: Long get() = oldAndUnopened.sumOf { it.sizeBytes }
+    val duplicateBytes: Long
+        get() = duplicateGroups.sumOf { it.reclaimableBytes }
 
-    val totalReclaimableBytes: Long get() = duplicateBytes + blurryBytes + oldBytes
+    val blurryBytes: Long
+        get() = blurry.sumOf { it.sizeBytes }
+
+    val olderBytes: Long
+        get() = olderScreenshots.sumOf { it.sizeBytes }
+
+    /** Unique screenshot count across overlapping cleanup categories. */
+    val totalCandidateCount: Int
+        get() = uniqueCandidates().size
+
+    /** Unique bytes across overlapping cleanup categories. */
+    val totalReclaimableBytes: Long
+        get() = uniqueCandidates().sumOf { it.sizeBytes }
+
     val isEmpty: Boolean
-        get() = duplicateGroups.isEmpty() && blurry.isEmpty() && oldAndUnopened.isEmpty()
+        get() = duplicateGroups.isEmpty() && blurry.isEmpty() && olderScreenshots.isEmpty()
+
+    fun keeping(groupId: Long, memberId: Long): CleanupReport = copy(
+        duplicateGroups = duplicateGroups.map { group ->
+            if (group.id == groupId) group.keeping(memberId) else group
+        },
+    )
+
+    private fun uniqueCandidates(): List<Screenshot> = (
+        duplicateGroups.flatMap(DuplicateGroup::removable) + blurry + olderScreenshots
+        ).distinctBy(Screenshot::id)
 }

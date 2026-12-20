@@ -1381,8 +1381,8 @@ interface ScreenshotDao {
     suspend fun blurryScreenshots(threshold: Float): List<ScreenshotEntity>
 
     /**
-     * Old screenshots that were never opened in Shelfie. The strongest signal
-     * that something is clutter rather than something the user wants.
+     * Screenshots older than the cleanup age threshold. Shelfie does not track
+     * opens yet, so this query intentionally makes no usage claim.
      */
     @Query(
         """
